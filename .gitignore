@@ -1,0 +1,5 @@
+.venv/
+myassistant.egg-info/
+__pycache__/
+*.pyc
+*.pyo
