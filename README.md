@@ -13,7 +13,7 @@
 - 🔒 **严格权限矩阵**：白名单通信，越权消息直接拒绝
 - 🔄 **简化状态流转**：8 个状态替代原 10 个状态，取消三省间的反复退回环节
 - 🧩 **独立沙箱隔离**：每个 Agent 拥有独立 Workspace、Skills、LLM 模型配置
-- 🧹 **旨意数据清洗**：自动剥离文件路径、元数据、无效前缀，提取纯净需求
+- 🧹 **旨意数据清洗**：由太子 Agent 结合大模型完成意图分类与结构化清洗，产出标准化旨意数据
 - 💾 **分层记忆系统**：Redis 短期记忆 + ChromaDB 向量长期记忆
 - 📋 **arq 任务队列**：多需求并发排队、状态追踪、中断重试
 - 🎓 **太子历练系统**：太子Agent是本地模型的时候，会在不断完成任务的时候进行微调，直到太子登基！皇帝你就可以退休了。
@@ -204,7 +204,7 @@ async def piao_ni(self, decree: Decree) -> CabinetDraft:
 
 | 属性 | 说明 |
 |------|------|
-| **职责** | 意图分类 + 旨意数据清洗 |
+| **职责** | 意图分类 + 旨意数据清洗（由大模型直接输出结构化结果） |
 | **下游** | 妃子（闲聊）、arq 任务队列（旨意） |
 | **模型** | 轻量快速模型 |
 
@@ -329,27 +329,23 @@ stateDiagram-v2
 
 ## 🧹 旨意数据清洗
 
-太子在将用户消息转为旨意时，自动执行数据清洗：
+太子在将用户消息转为旨意时，通过一次大模型推理同时完成意图分类与结构化清洗：
 
 ```python
-# app/core/sanitizer.py
+# app/agents/crown_prince.py
 
-class DecreeSanitizer:
-    """旨意数据清洗器 — 提取纯净需求"""
+class CrownPrinceAgent:
+    """太子 Agent — 意图分类 + 旨意数据清洗"""
 
-    # 需要剥离的模式
-    FILE_PATH_PATTERN = r'[A-Za-z]:\\[^\s]+|/(?:home|usr|tmp|var)[^\s]+'
-    METADATA_PATTERN  = r'\[.*?\]|<[^>]+>'
-    INVALID_PREFIX    = r'^(?:请帮我|我想要|能不能|帮我|麻烦|可以|你能)\s*'
-
-    async def sanitize(self, raw_message: str) -> SanitizedDecree:
+    async def classify_and_sanitize(self, raw_message: str) -> CrownPrinceDecision:
         """
         输入: "请帮我把 C:\\Users\\code\\main.py 里的登录模块重构一下 [urgent]"
         输出:
-            title: "登录模块重构"
-            note:  "重构现有登录模块"
-            extracted_paths: ["C:\\Users\\code\\main.py"]
-            extracted_metadata: {"priority": "urgent"}
+            intent: "decree"
+            sanitized_decree.title: "登录模块重构"
+            sanitized_decree.note:  "重构现有登录模块"
+            sanitized_decree.extracted_paths: ["C:\\Users\\code\\main.py"]
+            sanitized_decree.extracted_metadata: {"priority": "urgent"}
         """
 ```
 
@@ -508,13 +504,12 @@ MyAssistant/
 │   │   ├── __init__.py
 │   │   ├── permissions.py           # 权限矩阵定义与校验
 │   │   ├── state_machine.py         # 奏章状态流转与校验
-│   │   ├── sanitizer.py             # 旨意数据清洗
-│   │   └── models.py                # Decree/SubTask/StateChange 等数据模型
+│   │   └── models.py                # SanitizedDecree/Decree/StateChange 等数据模型
 │   │
 │   ├── agents/                      # 朝廷各角色 Agent
 │   │   ├── __init__.py
 │   │   ├── base.py                  # Agent 基类
-│   │   ├── crown_prince.py          # 🤴 太子 — 消息分拣
+│   │   ├── crown_prince.py          # 🤴 太子 — 消息分拣 + 意图分类/旨意清洗
 │   │   ├── consort.py               # 👸 妃子 — 娱乐闲聊
 │   │   ├── herald.py                # 📢 早朝官 — 状态汇报
 │   │   │
@@ -593,7 +588,7 @@ MyAssistant/
 | 阶段 | 建议分支 | 目标 | 完成定义 | 可验证结果 |
 |------|----------|------|----------|------------|
 | 01 | `feature/01-bootstrap-runtime` | 建立最小可运行骨架 | 补齐 `pyproject.toml`、`app/main.py`、`app/config.py`、基础日志、健康检查与必要目录，项目可以本地启动 | 本地能启动 FastAPI；健康检查接口返回 200；基础配置可从环境变量正确加载 |
-| 02 | `feature/02-core-domain-kernel` | 落地核心领域规则 | 实现 `core/models.py`、`permissions.py`、`state_machine.py`、`sanitizer.py`、`agents/base.py`，并补基础单元测试 | 权限矩阵、状态流转、旨意清洗都有单测；示例旨意可完成建模、校验与状态迁移 |
+| 02 | `feature/02-core-domain-kernel` | 落地核心领域规则 | 实现 `core/models.py`、`permissions.py`、`state_machine.py`、`agents/base.py`、`agents/crown_prince.py`，并补基础单元测试 | 权限矩阵、状态流转、太子意图分类/旨意清洗都有单测；示例旨意可完成建模、校验与状态迁移 |
 | 03 | `feature/03-ingress-routing` | 打通消息入口 | 实现太子/妃子、FastAPI 路由与消息处理，能完成“闲聊分流”和“旨意入队前清洗” | 发送闲聊消息会路由到妃子；发送旨意会产出清洗后的标准请求对象或入队载荷 |
 | 04 | `feature/04-cabinet-drafting` | 落地内阁票拟与批红接口 | 实现 `CabinetDraft`、内阁首辅 Agent、票拟/驳回/重拟接口，先允许规则驱动或 mock 审批 | 给定一条旨意可生成结构化票拟；批红通过/驳回都能触发正确状态变更 |
 | 05 | `feature/05-workflow-orchestration` | 建立 LangGraph 主流程 | 把“接旨 -> 票拟 -> 批红 -> 执行 -> 汇报”串成可运行状态图，并能追踪状态流转 | 运行一条演示流程时可看到完整节点执行顺序、状态轨迹和最终结果 |
