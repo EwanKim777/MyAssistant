@@ -1,0 +1,30 @@
+[build-system]
+# 使用 setuptools 作为当前仓库的最小构建后端。
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+# 当前阶段仍保持最小安装面，只保留阶段01/02需要的运行时依赖。
+name = "myassistant"
+version = "0.1.0"
+description = "Bootstrap runtime for the MyAssistant multi-agent platform"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi>=0.115,<1.0",
+    "pydantic>=2.8,<3.0",
+    "pydantic-settings>=2.2,<3.0",
+    "uvicorn>=0.34,<1.0",
+]
+
+[project.optional-dependencies]
+# dev 依赖暂时留空，避免在阶段02提前引入不必要工具链。
+dev = []
+# test 仅包含阶段02单元测试所需的最小依赖。
+test = [
+    "pytest>=8.3,<9.0",
+]
+
+[tool.setuptools.packages.find]
+# 只打包 app 目录下的 Python 包，避免把 data/workspace 等运行目录纳入分发产物。
+include = ["app*"]
