@@ -13,17 +13,24 @@ def test_allowed_recipients_match_stage02_matrix() -> None:
             AgentRole.CABINET,
         }
     )
-    assert SystemEndpoint.ARQ in allowed_recipients(AgentRole.CROWN_PRINCE)
+    assert allowed_recipients(AgentRole.CROWN_PRINCE) == frozenset(
+        {
+            AgentRole.EMPEROR,
+            SystemEndpoint.ARQ,
+        }
+    )
 
 
 def test_permission_denials_match_stage02_examples() -> None:
     # 这里覆盖 README 里最关键的允许/拒绝样例，保证矩阵没有被改坏。
+    assert can_send(AgentRole.EMPEROR, AgentRole.CONSORT)
     assert can_send(AgentRole.EMPEROR, AgentRole.CABINET)
     assert can_send(AgentRole.CROWN_PRINCE, SystemEndpoint.ARQ)
+    assert not can_send(AgentRole.CROWN_PRINCE, AgentRole.CONSORT)
     assert not can_send(AgentRole.DEPARTMENT, AgentRole.EMPEROR)
     assert not can_send(AgentRole.CONSORT, AgentRole.CABINET)
 
-    denied = evaluate_communication(AgentRole.DEPARTMENT, AgentRole.EMPEROR)
+    denied = evaluate_communication(AgentRole.CROWN_PRINCE, AgentRole.CONSORT)
     assert not denied.allowed
     assert "cannot communicate" in denied.reason
 

@@ -28,7 +28,6 @@ COMMUNICATION_MATRIX: dict[CommunicationEndpoint, frozenset[CommunicationEndpoin
     AgentRole.CROWN_PRINCE: frozenset(
         {
             AgentRole.EMPEROR,
-            AgentRole.CONSORT,
             SystemEndpoint.ARQ,
         }
     ),
