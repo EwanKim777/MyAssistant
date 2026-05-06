@@ -29,6 +29,21 @@ ALLOWED_TRANSITIONS: dict[DecreeStatus, frozenset[DecreeStatus]] = {
 }
 
 
+TRANSITION_ACTORS: dict[tuple[DecreeStatus, DecreeStatus], frozenset[AgentRole]] = {
+    (DecreeStatus.RECEIVED, DecreeStatus.DRAFTING): frozenset({AgentRole.CABINET}),
+    (DecreeStatus.DRAFTING, DecreeStatus.DRAFTED): frozenset({AgentRole.CABINET}),
+    (DecreeStatus.DRAFTING, DecreeStatus.FAILED): frozenset({AgentRole.CABINET}),
+    (DecreeStatus.DRAFTED, DecreeStatus.APPROVED): frozenset({AgentRole.EMPEROR}),
+    (DecreeStatus.DRAFTED, DecreeStatus.DRAFTING): frozenset({AgentRole.EMPEROR}),
+    (DecreeStatus.APPROVED, DecreeStatus.EXECUTING): frozenset({AgentRole.DEPARTMENT}),
+    (DecreeStatus.EXECUTING, DecreeStatus.REPORTING): frozenset({AgentRole.DEPARTMENT}),
+    (DecreeStatus.EXECUTING, DecreeStatus.FAILED): frozenset({AgentRole.DEPARTMENT}),
+    (DecreeStatus.EXECUTING, DecreeStatus.DRAFTED): frozenset({AgentRole.DEPARTMENT}),
+    (DecreeStatus.REPORTING, DecreeStatus.COMPLETED): frozenset({AgentRole.HERALD}),
+    (DecreeStatus.FAILED, DecreeStatus.DRAFTING): frozenset({AgentRole.CABINET}),
+}
+
+
 class InvalidStateTransitionError(ValueError):
     """非法状态迁移时抛出的统一异常。"""
 
@@ -44,10 +59,35 @@ def allowed_transitions(
     额外的业务规则是：只有皇帝可以发起取消，且只能取消未终结的流程。
     """
 
-    transitions = set(ALLOWED_TRANSITIONS[current_status])
+    if actor is None:
+        return ALLOWED_TRANSITIONS[current_status]
+
+    transitions = {
+        target_status
+        for target_status in ALLOWED_TRANSITIONS[current_status]
+        if actor in allowed_transition_actors(current_status, target_status)
+    }
     if actor is AgentRole.EMPEROR and not current_status.is_terminal:
         transitions.add(DecreeStatus.CANCELLED)
     return frozenset(transitions)
+
+
+def allowed_transition_actors(
+    current_status: DecreeStatus,
+    new_status: DecreeStatus,
+) -> frozenset[AgentRole]:
+    """返回一条迁移允许由哪些角色触发。
+
+    这样把“状态合法性”和“责任角色”都集中在同一处维护，
+    后续阶段接入入口层、队列或编排时不会把角色判断散落在多个模块里。
+    """
+
+    if new_status is DecreeStatus.CANCELLED:
+        if current_status.is_terminal:
+            return frozenset()
+        return frozenset({AgentRole.EMPEROR})
+
+    return TRANSITION_ACTORS.get((current_status, new_status), frozenset())
 
 
 def can_transition(
@@ -57,17 +97,21 @@ def can_transition(
 ) -> bool:
     """返回目标迁移是否被当前规则允许。"""
 
-    return new_status in allowed_transitions(current_status, actor)
+    if actor is None:
+        return False
+
+    return actor in allowed_transition_actors(current_status, new_status)
 
 
 def ensure_transition(
     current_status: DecreeStatus,
     new_status: DecreeStatus,
-    actor: AgentRole | None = None,
+    actor: AgentRole,
 ) -> None:
     """在迁移不合法时抛出明确异常。"""
 
-    if can_transition(current_status, new_status, actor):
+    allowed_actors = allowed_transition_actors(current_status, new_status)
+    if actor in allowed_actors:
         return
 
     if new_status is DecreeStatus.CANCELLED and actor is not AgentRole.EMPEROR:
@@ -78,8 +122,13 @@ def ensure_transition(
             f"Cannot transition from terminal status {current_status.value}",
         )
 
+    if not allowed_actors:
+        raise InvalidStateTransitionError(
+            f"Cannot transition from {current_status.value} to {new_status.value}",
+        )
+
     raise InvalidStateTransitionError(
-        f"Cannot transition from {current_status.value} to {new_status.value}",
+        f"{actor.value} cannot transition from {current_status.value} to {new_status.value}",
     )
 
 
@@ -113,7 +162,9 @@ def transition_decree(
 __all__ = [
     "ALLOWED_TRANSITIONS",
     "InvalidStateTransitionError",
+    "TRANSITION_ACTORS",
     "allowed_transitions",
+    "allowed_transition_actors",
     "can_transition",
     "ensure_transition",
     "transition_decree",

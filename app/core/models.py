@@ -5,7 +5,9 @@ from enum import Enum
 from typing import TypeAlias
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+
+from app.core.validation import normalize_required_text, normalize_string_mapping
 
 
 """阶段02核心领域模型。
@@ -107,6 +109,20 @@ class SanitizedDecree(BaseModel):
     extracted_paths: list[str] = Field(default_factory=list)
     extracted_metadata: dict[str, str] = Field(default_factory=dict)
 
+    @field_validator("raw_message", "title", "note", "cleaned_text", mode="before")
+    @classmethod
+    def normalize_required_fields(cls, value: object, info: ValidationInfo) -> object:
+        """统一清理必填文本字段，避免空白字符串漏过领域校验。"""
+
+        return normalize_required_text(value, info.field_name)
+
+    @field_validator("extracted_metadata", mode="before")
+    @classmethod
+    def normalize_metadata(cls, value: object) -> object:
+        """在模型落地前清理元数据字典中的空白键值。"""
+
+        return normalize_string_mapping(value)
+
     @model_validator(mode="after")
     def validate_lists(self) -> "SanitizedDecree":
         """清洗并去重路径列表，保证模型落地后就是稳定格式。"""
@@ -130,6 +146,20 @@ class Decree(BaseModel):
     extracted_metadata: dict[str, str] = Field(default_factory=dict)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
+
+    @field_validator("raw_message", "title", "note", mode="before")
+    @classmethod
+    def normalize_required_fields(cls, value: object, info: ValidationInfo) -> object:
+        """统一清理旨意实体中的必填文本字段。"""
+
+        return normalize_required_text(value, info.field_name)
+
+    @field_validator("extracted_metadata", mode="before")
+    @classmethod
+    def normalize_metadata(cls, value: object) -> object:
+        """允许直接构造 Decree 时也得到同样的元数据归一化行为。"""
+
+        return normalize_string_mapping(value)
 
     @model_validator(mode="after")
     def validate_timestamps(self) -> "Decree":

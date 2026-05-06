@@ -19,6 +19,34 @@ def test_sanitized_decree_deduplicates_paths() -> None:
     assert sanitized.extracted_paths == ["C:\\Users\\code\\main.py"]
 
 
+def test_sanitized_decree_trims_required_fields_and_metadata() -> None:
+    # 阶段02.5开始，领域模型会在 strip 后拒绝空白，并统一整理元数据键值。
+    sanitized = SanitizedDecree(
+        raw_message="  请帮我处理登录模块  ",
+        title=" 登录模块重构 ",
+        note=" 重构现有登录模块 ",
+        cleaned_text=" 登录模块重构 ",
+        extracted_metadata={" priority ": " urgent ", "owner": "   "},
+    )
+
+    assert sanitized.raw_message == "请帮我处理登录模块"
+    assert sanitized.title == "登录模块重构"
+    assert sanitized.note == "重构现有登录模块"
+    assert sanitized.cleaned_text == "登录模块重构"
+    assert sanitized.extracted_metadata == {"priority": "urgent"}
+
+
+def test_sanitized_decree_rejects_blank_required_fields_after_strip() -> None:
+    # 只含空白的字段不应该在 strip 后继续进入领域层。
+    with pytest.raises(ValidationError):
+        SanitizedDecree(
+            raw_message="   ",
+            title="登录模块重构",
+            note="重构现有登录模块",
+            cleaned_text="登录模块重构",
+        )
+
+
 def test_decree_from_sanitized_populates_domain_fields() -> None:
     # 验证 SanitizedDecree 到 Decree 的映射不会丢字段，并会附带时间戳与默认状态。
     sanitized = SanitizedDecree(
