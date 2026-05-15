@@ -64,6 +64,21 @@ def test_crown_prince_decision_rejects_sanitized_decree_for_chat_intent() -> Non
         )
 
 
+def test_crown_prince_request_rejects_blank_message_after_strip() -> None:
+    # 原始消息只含空白时，应在请求层就被拒绝。
+    with pytest.raises(ValidationError):
+        CrownPrinceRequest(raw_message="   ")
+
+
+def test_crown_prince_decision_rejects_blank_chat_reply_after_strip() -> None:
+    # 给皇帝展示的文本在 strip 后不能为空，避免空输出通过契约校验。
+    with pytest.raises(ValidationError):
+        CrownPrinceDecision(
+            intent=CrownPrinceIntent.CHAT,
+            chat_reply="   ",
+        )
+
+
 def test_crown_prince_agent_handles_decree_messages() -> None:
     # 验证太子会调用后端，并把 decree 结果解析成可继续进入领域流程且可直接展示的对象。
     backend = FakeCrownPrinceBackend(

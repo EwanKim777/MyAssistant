@@ -42,12 +42,23 @@ def test_happy_path_reaches_completed() -> None:
 
 def test_reject_retry_and_cancel_paths_follow_rules() -> None:
     # 覆盖驳回、失败重试和皇帝取消三类“非主线但关键”的规则。
-    assert can_transition(DecreeStatus.DRAFTED, DecreeStatus.DRAFTING)
-    assert can_transition(DecreeStatus.FAILED, DecreeStatus.DRAFTING)
+    assert can_transition(DecreeStatus.DRAFTED, DecreeStatus.DRAFTING, AgentRole.EMPEROR)
+    assert can_transition(DecreeStatus.FAILED, DecreeStatus.DRAFTING, AgentRole.CABINET)
     assert can_transition(DecreeStatus.DRAFTING, DecreeStatus.CANCELLED, AgentRole.EMPEROR)
     assert can_transition(DecreeStatus.FAILED, DecreeStatus.CANCELLED, AgentRole.EMPEROR)
     assert not can_transition(DecreeStatus.DRAFTING, DecreeStatus.CANCELLED, AgentRole.CABINET)
     assert not can_transition(DecreeStatus.COMPLETED, DecreeStatus.CANCELLED, AgentRole.EMPEROR)
+
+
+def test_transition_rejects_wrong_actor_even_when_status_pair_is_valid() -> None:
+    # 同一状态对在不同责任角色下应当有不同结果，避免后续入口层误用状态机。
+    decree = build_decree(status=DecreeStatus.DRAFTED)
+
+    assert can_transition(DecreeStatus.DRAFTED, DecreeStatus.APPROVED, AgentRole.EMPEROR)
+    assert not can_transition(DecreeStatus.DRAFTED, DecreeStatus.APPROVED, AgentRole.CABINET)
+
+    with pytest.raises(InvalidStateTransitionError, match="cabinet cannot transition from drafted to approved"):
+        transition_decree(decree, DecreeStatus.APPROVED, AgentRole.CABINET)
 
 
 def test_invalid_transition_raises_error() -> None:

@@ -3,10 +3,11 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from app.agents.base import AgentIdentity, BaseAgent
 from app.core.models import AgentRole, Decree, DecreeStatus, SanitizedDecree
+from app.core.validation import normalize_optional_text, normalize_required_text
 
 
 # 太子的系统提示词模板。
@@ -83,6 +84,13 @@ class CrownPrinceRequest(BaseModel):
     # 原始消息保持为单字段输入，避免在阶段02引入多余上下文协议。
     raw_message: str = Field(min_length=1)
 
+    @field_validator("raw_message", mode="before")
+    @classmethod
+    def normalize_raw_message(cls, value: object, info: ValidationInfo) -> object:
+        """拒绝只包含空白的原始消息。"""
+
+        return normalize_required_text(value, info.field_name)
+
 
 class CrownPrinceDecision(BaseModel):
     """太子一次推理后的结构化决策结果。
@@ -99,13 +107,23 @@ class CrownPrinceDecision(BaseModel):
     decree_text: str | None = Field(default=None, min_length=1)
     sanitized_decree: SanitizedDecree | None = None
 
+    @field_validator("chat_reply", mode="before")
+    @classmethod
+    def normalize_chat_reply(cls, value: object, info: ValidationInfo) -> object:
+        """确保展示给皇帝的回话不是空白字符串。"""
+
+        return normalize_required_text(value, info.field_name)
+
+    @field_validator("decree_text", mode="before")
+    @classmethod
+    def normalize_decree_text(cls, value: object, info: ValidationInfo) -> object:
+        """对 decree_text 做与 chat_reply 一致的空白收紧。"""
+
+        return normalize_optional_text(value, info.field_name)
+
     @model_validator(mode="after")
     def validate_decision(self) -> "CrownPrinceDecision":
         """校验分类结果与清洗结果之间的组合是否合法。"""
-
-        self.chat_reply = self.chat_reply.strip()
-        if self.decree_text is not None:
-            self.decree_text = self.decree_text.strip()
 
         if self.intent is CrownPrinceIntent.DECREE:
             if self.decree_text is None:

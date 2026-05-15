@@ -485,7 +485,7 @@ PROJECT_PATH=./workspace
 ### 5️⃣ 启动服务
 
 ```bash
-# 启动 FastAPI Gateway (WebSocket + HTTP API)
+# 启动 FastAPI 入口服务（当前阶段已落地 HTTP ingress）
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 
 # 启动 Chainlit 交互界面 (新终端)
@@ -511,16 +511,17 @@ MyAssistant/
 │   │   ├── chat.py                  # Chainlit 主入口
 │   │   └── callbacks.py             # LangGraph 步骤回调展示
 │   │
-│   ├── gateway/                     # WebSocket 网关层
+│   ├── gateway/                     # HTTP 入口路由与消息分发层
 │   │   ├── __init__.py
-│   │   ├── routes.py                # WebSocket 路由定义
-│   │   └── handlers.py              # 消息处理逻辑
+│   │   ├── routes.py                # `/api/v1/messages/ingress` 路由定义
+│   │   └── handlers.py              # 入口请求模型、路由决策与 fake queue adapter
 │   │
 │   ├── core/                        # 核心机制
 │   │   ├── __init__.py
 │   │   ├── permissions.py           # 权限矩阵定义与校验
 │   │   ├── state_machine.py         # 奏章状态流转与校验
-│   │   └── models.py                # SanitizedDecree/Decree/StateChange 等数据模型
+│   │   ├── models.py                # SanitizedDecree/Decree/StateChange 等数据模型
+│   │   └── validation.py            # 通用文本/映射规范化工具
 │   │
 │   ├── agents/                      # 朝廷各角色 Agent
 │   │   ├── __init__.py
@@ -605,7 +606,7 @@ MyAssistant/
 |------|------|--------------|
 | 01 | 已完成 | `pyproject.toml`、`app/main.py`、`app/config.py`、健康检查与运行目录初始化已落地，并有 smoke 验证 |
 | 02 | 已完成 | `app/core/`、`agents/base.py`、`agents/crown_prince.py` 与对应单元测试已落地，当前 `pytest` 通过 |
-| 03 | 未开始 | 尚未实现 `app/gateway/`、`consort.py`、消息路由与入口处理链路 |
+| 03 | 已完成 | `app/gateway/`、`agents/consort.py`、入口请求/响应模型、皇帝直连太子/妃子路由与 decree 入队适配层已落地；HTTP/服务层测试已覆盖 |
 | 04 | 未开始 | 尚未实现内阁票拟模型、票拟接口与批红回路 |
 | 05 | 未开始 | 尚未实现 `app/orchestrator/graph.py` 与主流程图执行 |
 | 06 | 未开始 | 尚未实现六部基类、工具注册表、权限挂载与首批工具模块 |
@@ -628,6 +629,32 @@ MyAssistant/
 | 08 | `feature/08-llm-memory-integration` | 接入模型与记忆层 | 阶段 07 完成；LiteLLM、Redis、ChromaDB 配置可本地启动；允许模型调用使用 mock/stub | LiteLLM 适配层；角色模型配置；会话记忆封装；向量记忆封装；上下文注入接口；环境变量模板更新 | LLM 适配契约测试通过；记忆层集成测试通过；无真实外部模型时可用 stub 跑完整条上下文注入路径 | 不同角色能按配置调用模型；短期会话可续接；长期记忆检索能返回相关历史片段 |
 | 09 | `feature/09-chainlit-e2e` | 打通可演示交互界面 | 阶段 07、08 完成；Chainlit 运行环境可本地启动 | `app/ui/chat.py`；`app/ui/callbacks.py`；流式输出；票拟展示；批红交互；端到端演示脚本 | UI smoke test 通过；关键步骤回调可验证；人工演示清单完整跑通一条真实链路 | 在界面中可完成提问、票拟展示、批红交互、执行反馈和最终汇报的完整演示 |
 | 10 | `feature/10-hardening-extensions` | 做收口与增强能力 | 阶段 01 至 09 完成；已有可演示主链路；审计与监控方案已选型 | 沙箱隔离；审计日志；回归测试集；基础观测性；增强能力采用 feature flag 交付至少一个示例 | 全量回归测试通过；关键安全/权限回归通过；沙箱限制有专项验证；观测数据能覆盖主链路 | 核心回归测试通过；关键审计日志可追踪；沙箱限制与增强能力至少各有一个可运行示例 |
+
+### 阶段 03 当前验收结果
+
+- 已落地 `POST /api/v1/messages/ingress`，由 FastAPI 统一承接入口消息。
+- 已支持皇帝直连太子闲聊、皇帝直连妃子闲聊、太子判定为 decree 后转换为 `Decree` 并写入内存队列适配器。
+- 当前阶段默认使用本地规则后端与 `InMemoryDecreeQueueAdapter`，不依赖真实 Redis、arq 或外部 LLM 即可跑通最小链路。
+- 权限拒绝与未实现接收方都会在 HTTP 层返回明确错误码，分别是 `403` 与 `501`。
+
+### 阶段 03 验证方式
+
+```bash
+# 阶段03入口层与妃子 Agent 验证
+.venv\Scripts\python.exe -m pytest -q tests/test_consort.py tests/test_gateway.py
+
+# 全量回归验证
+.venv\Scripts\python.exe -m pytest -q
+```
+
+当前测试覆盖的入口主路径包括：
+
+- 太子闲聊直返
+- 妃子闲聊直返
+- decree 入队返回结构化载荷
+- 越权通信返回 `403`
+- 未实现接收方返回 `501`
+- 空白输入返回 `422`
 
 ### 执行建议
 

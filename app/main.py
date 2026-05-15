@@ -7,6 +7,8 @@ from pathlib import Path
 from fastapi import FastAPI
 
 from app.config import Settings, get_settings
+from app.gateway.handlers import build_default_ingress_service
+from app.gateway.routes import router as gateway_router
 
 
 def configure_logging(log_level: str) -> None:
@@ -69,6 +71,8 @@ def create_app() -> FastAPI:
 
     settings = get_settings()
     app = FastAPI(title=settings.app_name, lifespan=lifespan)
+    app.state.ingress_service = build_default_ingress_service()
+    app.include_router(gateway_router)
 
     @app.get("/")
     async def root() -> dict[str, str]:
