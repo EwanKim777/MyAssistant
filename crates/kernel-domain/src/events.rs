@@ -64,6 +64,7 @@ pub enum DomainEventKind {
 
 /// Immutable audit envelope emitted by domain transitions and policy evaluations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DomainEvent {
     event_id: EventId,
     decree_id: DecreeId,

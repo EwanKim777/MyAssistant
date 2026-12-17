@@ -383,7 +383,11 @@ fn capability_policy_is_fail_closed_and_governance_follows_strict_sequence() {
     ));
     assert!(matches!(
         s1.advance(GovernanceStage::AuditedByJustice, AgentRole::Cabinet),
-        Err(DomainError::PermissionDenied(_))
+        Err(DomainError::UnauthorizedGovernanceActor {
+            actor: AgentRole::Cabinet,
+            expected: AgentRole::Department(DepartmentKind::Justice),
+            stage: GovernanceStage::AuditedByJustice,
+        })
     ));
 }
 
@@ -391,7 +395,7 @@ fn capability_policy_is_fail_closed_and_governance_follows_strict_sequence() {
 fn happy_path_reaches_completed_with_immutable_events() {
     let mut decree = build_decree(DecreeStatus::Received);
     let steps = [
-        (DecreeStatus::DRAFTING_ALIAS, AgentRole::Cabinet),
+        (DecreeStatus::Drafting, AgentRole::Cabinet),
         (DecreeStatus::Drafted, AgentRole::Cabinet),
         (DecreeStatus::Approved, AgentRole::Emperor),
         (
@@ -425,13 +429,6 @@ fn happy_path_reaches_completed_with_immutable_events() {
     }
 
     assert_eq!(decree.status(), DecreeStatus::Completed);
-}
-
-trait DraftAlias {
-    const DRAFTING_ALIAS: Self;
-}
-impl DraftAlias for DecreeStatus {
-    const DRAFTING_ALIAS: Self = Self::Drafting;
 }
 
 #[test]
@@ -515,4 +512,300 @@ fn reject_retry_cancel_and_wrong_actor_follow_stage03_rules() {
             to: DecreeStatus::Approved,
         }
     );
+}
+
+#[test]
+fn resource_kind_enforces_normalization_and_rejects_blank_or_unknown_json() {
+    assert!(matches!(
+        ResourceKind::tool("   "),
+        Err(DomainError::BlankField { field: "tool_id" })
+    ));
+    assert!(matches!(
+        ResourceKind::skill(""),
+        Err(DomainError::BlankField { field: "skill_id" })
+    ));
+
+    let blank_json = json!({ "kind": "tool", "id": "   " });
+    assert!(serde_json::from_value::<ResourceKind>(blank_json).is_err());
+
+    let extra_json = json!({ "kind": "tool", "id": "file_ops", "extra": 1 });
+    assert!(serde_json::from_value::<ResourceKind>(extra_json).is_err());
+
+    let padded_json = json!({ "kind": "tool", "id": "  file_ops  " });
+    let parsed: ResourceKind =
+        serde_json::from_value(padded_json).expect("padded resource id should normalize");
+    assert_eq!(parsed.id(), "file_ops");
+
+    let canonical = ResourceKind::tool("file_ops").unwrap();
+    let policy = CapabilityPolicy::new().with_grant(CapabilityGrant {
+        role: AgentRole::Department(DepartmentKind::Works),
+        resource: canonical,
+        scope: CapabilityScope::ReadOnly,
+    });
+    assert!(
+        policy
+            .ensure_allowed(
+                AgentRole::Department(DepartmentKind::Works),
+                &parsed,
+                CapabilityScope::ReadOnly,
+            )
+            .is_ok()
+    );
+}
+
+#[test]
+fn capability_scope_admin_covers_all_scopes_while_others_are_strict() {
+    let all_scopes = [
+        CapabilityScope::ReadOnly,
+        CapabilityScope::WorkspaceWrite,
+        CapabilityScope::Execute,
+        CapabilityScope::Admin,
+    ];
+    for scope in all_scopes {
+        assert!(CapabilityScope::Admin.covers(scope));
+    }
+
+    assert!(CapabilityScope::ReadOnly.covers(CapabilityScope::ReadOnly));
+    assert!(!CapabilityScope::ReadOnly.covers(CapabilityScope::WorkspaceWrite));
+    assert!(!CapabilityScope::WorkspaceWrite.covers(CapabilityScope::ReadOnly));
+    assert!(!CapabilityScope::Execute.covers(CapabilityScope::WorkspaceWrite));
+    assert!(!CapabilityScope::Execute.covers(CapabilityScope::Admin));
+
+    let tool = ResourceKind::tool("shell").unwrap();
+    let policy = CapabilityPolicy::new().with_grant(CapabilityGrant {
+        role: AgentRole::Department(DepartmentKind::Works),
+        resource: tool.clone(),
+        scope: CapabilityScope::Admin,
+    });
+    for scope in all_scopes {
+        assert!(
+            policy
+                .ensure_allowed(AgentRole::Department(DepartmentKind::Works), &tool, scope)
+                .is_ok()
+        );
+    }
+}
+
+#[test]
+fn state_change_trims_valid_reason_and_rejects_blank_reason() {
+    let sc = StateChange::new(
+        DecreeId::new("decree-reason-1").unwrap(),
+        DecreeStatus::Received,
+        DecreeStatus::Drafting,
+        AgentRole::Cabinet,
+        Some("  ok  "),
+        utc_now(),
+    )
+    .expect("padded non-empty reason should trim");
+    assert_eq!(sc.reason(), Some("ok"));
+
+    let err = StateChange::new(
+        DecreeId::new("decree-reason-2").unwrap(),
+        DecreeStatus::Received,
+        DecreeStatus::Drafting,
+        AgentRole::Cabinet,
+        Some("   "),
+        utc_now(),
+    )
+    .expect_err("whitespace-only reason must fail");
+    assert_eq!(err, DomainError::BlankField { field: "reason" });
+}
+
+#[test]
+fn decree_transition_rejects_timestamp_regression() {
+    let t0 = Utc.with_ymd_and_hms(2026, 12, 17, 10, 0, 0).unwrap();
+    let t1 = t0 + Duration::seconds(10);
+    let t_backward = t0 + Duration::seconds(5);
+
+    let decree = Decree::from_parts(DecreeParts {
+        decree_id: DecreeId::new("decree-ts-1").unwrap(),
+        raw_message: "raw".to_string(),
+        title: "title".to_string(),
+        note: "note".to_string(),
+        status: DecreeStatus::Received,
+        extracted_paths: vec![],
+        extracted_metadata: BTreeMap::new(),
+        created_at: t0,
+        updated_at: t0,
+    })
+    .unwrap();
+
+    let (drafting, _, _) = transition_decree_at(
+        &decree,
+        DecreeStatus::Drafting,
+        AgentRole::Cabinet,
+        None,
+        t1,
+    )
+    .expect("forward transition should succeed");
+    assert_eq!(drafting.updated_at(), t1);
+
+    let regression = transition_decree_at(
+        &drafting,
+        DecreeStatus::Drafted,
+        AgentRole::Cabinet,
+        None,
+        t_backward,
+    )
+    .expect_err("transition timestamp earlier than updated_at must fail");
+    assert_eq!(
+        regression,
+        DomainError::TimestampRegression {
+            previous_updated_at: t1,
+            attempted_at: t_backward,
+        }
+    );
+
+    // Monotonic equal timestamp (`t1 == t1`) and strictly forward timestamp are allowed.
+    let (drafted, _, _) = transition_decree_at(
+        &drafting,
+        DecreeStatus::Drafted,
+        AgentRole::Cabinet,
+        None,
+        t1,
+    )
+    .expect("equal timestamp transition should succeed");
+    assert_eq!(drafted.updated_at(), t1);
+}
+
+#[test]
+fn cabinet_draft_enforces_subtask_dag_invariants() {
+    let make_draft = |subtasks: Vec<SubTask>| {
+        CabinetDraft::new(CabinetDraftInput {
+            decree_id: DecreeId::new("decree-dag").unwrap(),
+            title: "DAG 校验".to_string(),
+            analysis: "分析".to_string(),
+            subtasks,
+            risk_assessment: "低".to_string(),
+            self_review_notes: "通过".to_string(),
+            verdict: ReviewVerdict::Approved,
+            estimated_files: vec![],
+            revision_count: 0,
+        })
+    };
+
+    // Duplicate subtask_id
+    let dup = make_draft(vec![
+        SubTask::new(
+            "s1",
+            "a",
+            "d",
+            DepartmentKind::Works,
+            Vec::<&str>::new(),
+            Vec::<&str>::new(),
+        )
+        .unwrap(),
+        SubTask::new(
+            "s1",
+            "b",
+            "d",
+            DepartmentKind::Military,
+            Vec::<&str>::new(),
+            Vec::<&str>::new(),
+        )
+        .unwrap(),
+    ]);
+    assert!(matches!(dup, Err(DomainError::DuplicateSubtaskId { .. })));
+
+    // Self-dependency
+    let self_dep = make_draft(vec![
+        SubTask::new(
+            "s1",
+            "a",
+            "d",
+            DepartmentKind::Works,
+            ["s1"],
+            Vec::<&str>::new(),
+        )
+        .unwrap(),
+    ]);
+    assert!(matches!(
+        self_dep,
+        Err(DomainError::SelfDependentSubtask { .. })
+    ));
+
+    // Unknown dependency
+    let unknown_dep = make_draft(vec![
+        SubTask::new(
+            "s1",
+            "a",
+            "d",
+            DepartmentKind::Works,
+            ["missing"],
+            Vec::<&str>::new(),
+        )
+        .unwrap(),
+    ]);
+    assert!(matches!(
+        unknown_dep,
+        Err(DomainError::UnknownSubtaskDependency { .. })
+    ));
+
+    // 2-node dependency cycle
+    let cycle = make_draft(vec![
+        SubTask::new(
+            "s1",
+            "a",
+            "d",
+            DepartmentKind::Works,
+            ["s2"],
+            Vec::<&str>::new(),
+        )
+        .unwrap(),
+        SubTask::new(
+            "s2",
+            "b",
+            "d",
+            DepartmentKind::Military,
+            ["s1"],
+            Vec::<&str>::new(),
+        )
+        .unwrap(),
+    ]);
+    assert_eq!(cycle.unwrap_err(), DomainError::CyclicSubtaskDependencies);
+
+    // Valid multi-node DAG
+    let valid = make_draft(vec![
+        SubTask::new(
+            "s1",
+            "infra",
+            "setup",
+            DepartmentKind::Works,
+            Vec::<&str>::new(),
+            Vec::<&str>::new(),
+        )
+        .unwrap(),
+        SubTask::new(
+            "s2",
+            "impl",
+            "code",
+            DepartmentKind::Military,
+            ["s1"],
+            Vec::<&str>::new(),
+        )
+        .unwrap(),
+        SubTask::new(
+            "s3",
+            "docs",
+            "doc",
+            DepartmentKind::Rites,
+            ["s1", "s2"],
+            Vec::<&str>::new(),
+        )
+        .unwrap(),
+    ]);
+    assert!(valid.is_ok());
+}
+
+#[test]
+fn domain_event_rejects_unknown_json_fields() {
+    let payload = json!({
+        "event_id": "evt-1",
+        "decree_id": "dec-1",
+        "actor": "cabinet",
+        "occurred_at": "2026-12-17T10:00:00Z",
+        "kind": { "type": "decree_created" },
+        "extra_field": "forbidden"
+    });
+    assert!(serde_json::from_value::<DomainEvent>(payload).is_err());
 }

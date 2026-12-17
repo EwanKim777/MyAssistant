@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
 
@@ -621,10 +621,10 @@ impl Decree {
         new_status: DecreeStatus,
         changed_at: DateTime<Utc>,
     ) -> Result<Self, DomainError> {
-        if changed_at < self.created_at {
-            return Err(DomainError::InvalidTimestampOrder {
-                created_at: self.created_at,
-                updated_at: changed_at,
+        if changed_at < self.updated_at {
+            return Err(DomainError::TimestampRegression {
+                previous_updated_at: self.updated_at,
+                attempted_at: changed_at,
             });
         }
         let mut next = self.clone();
@@ -793,11 +793,14 @@ impl TryFrom<CabinetDraftRaw> for CabinetDraft {
 }
 
 impl CabinetDraft {
-    /// Constructs a validated `CabinetDraft`, requiring subtasks when `verdict == Approved`.
+    /// Constructs a validated `CabinetDraft`, requiring subtasks when `verdict == Approved`
+    /// and ensuring the subtask dependency graph is a valid DAG.
     pub fn new(input: CabinetDraftInput) -> Result<Self, DomainError> {
         if input.verdict == ReviewVerdict::Approved && input.subtasks.is_empty() {
             return Err(DomainError::EmptyDraftSubtasks);
         }
+
+        validate_subtask_dag(&input.subtasks)?;
 
         Ok(Self {
             decree_id: input.decree_id,
@@ -945,4 +948,59 @@ impl StateChange {
     pub const fn changed_at(&self) -> DateTime<Utc> {
         self.changed_at
     }
+}
+
+fn validate_subtask_dag(subtasks: &[SubTask]) -> Result<(), DomainError> {
+    let mut index_by_id: HashMap<&str, usize> = HashMap::with_capacity(subtasks.len());
+    for (idx, task) in subtasks.iter().enumerate() {
+        if index_by_id.insert(task.subtask_id(), idx).is_some() {
+            return Err(DomainError::DuplicateSubtaskId {
+                subtask_id: task.subtask_id().to_string(),
+            });
+        }
+    }
+
+    let mut in_degree = vec![0usize; subtasks.len()];
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); subtasks.len()];
+
+    for (idx, task) in subtasks.iter().enumerate() {
+        for dep_id in task.depends_on() {
+            if dep_id == task.subtask_id() {
+                return Err(DomainError::SelfDependentSubtask {
+                    subtask_id: task.subtask_id().to_string(),
+                });
+            }
+            let Some(&dep_idx) = index_by_id.get(dep_id.as_str()) else {
+                return Err(DomainError::UnknownSubtaskDependency {
+                    subtask_id: task.subtask_id().to_string(),
+                    missing_dependency: dep_id.clone(),
+                });
+            };
+            dependents[dep_idx].push(idx);
+            in_degree[idx] += 1;
+        }
+    }
+
+    let mut queue: VecDeque<usize> = in_degree
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &deg)| (deg == 0).then_some(idx))
+        .collect();
+
+    let mut visited = 0usize;
+    while let Some(node) = queue.pop_front() {
+        visited += 1;
+        for &next in &dependents[node] {
+            in_degree[next] -= 1;
+            if in_degree[next] == 0 {
+                queue.push_back(next);
+            }
+        }
+    }
+
+    if visited != subtasks.len() {
+        return Err(DomainError::CyclicSubtaskDependencies);
+    }
+
+    Ok(())
 }

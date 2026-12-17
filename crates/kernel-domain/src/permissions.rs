@@ -110,26 +110,95 @@ pub fn ensure_can_send(
     }
 }
 
+/// Validated non-empty identifier for a tool or skill resource.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ResourceId(String);
+
+impl ResourceId {
+    /// Trims and validates a non-empty resource identifier.
+    pub fn new(raw: impl AsRef<str>) -> Result<Self, DomainError> {
+        let normalized = normalize_required_text(raw.as_ref(), "resource_id")?;
+        Ok(Self(normalized))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ResourceId {
+    type Error = DomainError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl fmt::Display for ResourceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Tool or skill resource protected by `CapabilityPolicy`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "id", rename_all = "snake_case")]
+#[serde(
+    tag = "kind",
+    content = "id",
+    rename_all = "snake_case",
+    try_from = "ResourceKindRaw"
+)]
 pub enum ResourceKind {
+    Tool(ResourceId),
+    Skill(ResourceId),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "id",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+enum ResourceKindRaw {
     Tool(String),
     Skill(String),
+}
+
+impl TryFrom<ResourceKindRaw> for ResourceKind {
+    type Error = DomainError;
+
+    fn try_from(raw: ResourceKindRaw) -> Result<Self, Self::Error> {
+        match raw {
+            ResourceKindRaw::Tool(id) => Self::tool(id),
+            ResourceKindRaw::Skill(id) => Self::skill(id),
+        }
+    }
 }
 
 impl ResourceKind {
     /// Creates a validated tool resource identifier.
     pub fn tool(id: impl AsRef<str>) -> Result<Self, DomainError> {
-        Ok(Self::Tool(normalize_required_text(id.as_ref(), "tool_id")?))
+        Ok(Self::Tool(ResourceId::new(normalize_required_text(
+            id.as_ref(),
+            "tool_id",
+        )?)?))
     }
 
     /// Creates a validated skill resource identifier.
     pub fn skill(id: impl AsRef<str>) -> Result<Self, DomainError> {
-        Ok(Self::Skill(normalize_required_text(
+        Ok(Self::Skill(ResourceId::new(normalize_required_text(
             id.as_ref(),
             "skill_id",
-        )?))
+        )?)?))
+    }
+
+    /// Returns the normalized resource identifier slice.
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Tool(id) | Self::Skill(id) => id.as_str(),
+        }
     }
 }
 
@@ -182,6 +251,7 @@ impl fmt::Display for CapabilityScope {
 
 /// Explicit capability grant managed under Personnel (`吏部`) governance.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CapabilityGrant {
     pub role: AgentRole,
     pub resource: ResourceKind,
@@ -315,12 +385,11 @@ impl GovernanceStage {
         }
         let expected_actor = next.required_actor();
         if actor != expected_actor {
-            return Err(DomainError::PermissionDenied(PermissionDecision {
-                sender: actor.into(),
-                recipient: expected_actor.into(),
-                allowed: false,
-                reason: format!("{actor} is not authorized to advance governance stage to {next}"),
-            }));
+            return Err(DomainError::UnauthorizedGovernanceActor {
+                actor,
+                expected: expected_actor,
+                stage: next,
+            });
         }
         Ok(next)
     }

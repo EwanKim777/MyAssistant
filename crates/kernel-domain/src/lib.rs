@@ -23,7 +23,7 @@ pub use models::{
 };
 pub use permissions::{
     CapabilityDecision, CapabilityGrant, CapabilityPolicy, CapabilityScope, GovernanceStage,
-    PermissionDecision, ResourceKind, allowed_recipients, can_send, ensure_can_send,
+    PermissionDecision, ResourceId, ResourceKind, allowed_recipients, can_send, ensure_can_send,
     evaluate_communication,
 };
 pub use state_machine::{

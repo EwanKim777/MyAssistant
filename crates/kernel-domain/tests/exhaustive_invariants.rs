@@ -6,7 +6,6 @@ use kernel_domain::{
     SanitizedDecree, SystemEndpoint, allowed_recipients, allowed_status_targets,
     allowed_transition_actors, allowed_transitions, can_send, can_transition, dedupe_paths,
     ensure_transition, evaluate_communication, normalize_string_mapping, transition_decree_at,
-    utc_now,
 };
 
 #[test]
@@ -192,6 +191,4 @@ fn normalization_is_idempotent_and_json_roundtrips_preserve_invariants() {
         assert_eq!(role.department_kind(), Some(dept));
         assert_eq!(role.category_str(), "department");
     }
-
-    let _now = utc_now();
 }
