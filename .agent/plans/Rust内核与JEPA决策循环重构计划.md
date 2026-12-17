@@ -143,10 +143,12 @@ MyAssistant/
 │   │
 │   ├── kernel-llm/                    # 统一大模型适配层（System 2）
 │   │   └── src/
-│   │       ├── provider.rs            # LlmProvider Trait（OpenAI / Anthropic / Ollama / Mock）
+│   │       ├── auth.rs                # 双模认证抽象（API Key + OAuth 2.0 PKCE / RFC 8628 Device Code 订阅鉴权）
+│   │       ├── token_store.rs         # TokenBundle 托管、Single-Flight 并发预刷新、SecretStore 安全存储
+│   │       ├── provider.rs            # LlmProvider Trait（OpenAI / Anthropic / Ollama / Copilot 等订阅与 API 协议）
 │   │       ├── structured.rs          # JSON Schema 强约束结构化输出与自动修复重试
-│   │       ├── router.rs              # 角色模型分级路由（Fast / Balanced / Reasoning）
-│   │       └── ledger.rs              # Token 与延迟账本（直连户部统计与成本预算）
+│   │       ├── router.rs              # 角色模型分级路由、多账号切换与订阅限流冷却降级
+│   │       └── ledger.rs              # 双计费账本（PayAsYouGo 费用 vs Subscription 配额窗口，直连户部统计）
 │   │
 │   ├── kernel-runtime/                # 本地运行时基础设施
 │   │   └── src/
@@ -197,7 +199,7 @@ MyAssistant/
 | **Web 网关** | FastAPI + Uvicorn | `axum` + `tokio` + `tower` | 低内存占用、原生高并发 WS/SSE、零 GIL 阻塞 |
 | **任务队列** | arq + Redis（强外部依赖） | SQLite WAL 持久化队列（默认）+ 可选 Redis Trait | 零外置依赖开箱即用，天然事务一致性与重启恢复 |
 | **记忆与向量检索** | Redis + ChromaDB | 内存 LRU/SQLite 会话记忆 + 嵌入式向量检索（`sqlite-vec` / `usearch`） | 消除重型 Python 向量库依赖，检索与状态同库事务管理 |
-| **LLM 接入** | LiteLLM | `kernel-llm`（`reqwest` 异步直连 OpenAI/Anthropic/Ollama） | 强类型结构化解析、精准 Token 账本、无中间包装开销 |
+| **LLM 接入** | LiteLLM | `kernel-llm`（`reqwest` 直连 + API Key / OAuth Device Code 双模订阅鉴权） | 同时支持按量 API Key 与订阅账号额度，强类型结构化解析、Single-Flight 刷新与双计费账本 |
 | **可观测性** | 标准库 `logging` | `tracing` + 结构化 JSON 日志 + OpenTelemetry 预留 | 全链路 TraceID 串联旨意、Harness Step、JEPA 得分与工具耗时 |
 
 ---
@@ -249,6 +251,21 @@ MyAssistant/
    - **短期会话记忆**：按 `session_id / decree_id` 维护滑动窗口 + 自动摘要压缩，TTL 过期清理。
    - **长期向量记忆**：持久化在本地嵌入式向量表（存储历史旨意、票拟经验、礼部归档文档、失败教训），供内阁与六部检索。
    - **JEPA 轨迹库（Trajectory Store）**：专门记录每一步 Harness 的脱敏特征快照、动作、观测、奖励信号与预测误差，供离线训练与回放评测。
+
+### 3.3 `kernel-llm`：统一大模型适配与订阅制 OAuth 鉴权
+
+将“传输协议”与“凭证来源”解耦，使同一套 `LlmProvider` 可无缝工作在 **按量 API Key 模式** 与 **订阅制账号额度模式** 下：
+
+1. **双模认证抽象（`auth.rs`）**：
+   - `AuthStrategy::ApiKey`：传统环境变量/配置注入的按量计费密钥。
+   - `AuthStrategy::OAuthSubscription`：内置 **OAuth 2.0 PKCE 授权码流** 与 **RFC 8628 Device Code 设备码流**（适用于 GitHub Copilot、支持 OAuth 订阅接入的云端大模型厂商），支持多账号 Profile 配置与隔离。
+2. **Token 生命周期与安全托管（`token_store.rs`）**：
+   - 统一建模 `TokenBundle`（`access_token`、`refresh_token`、`expires_at`、`scopes`、`account_id`、`plan_tier`），敏感字段全部封装脱敏类型（禁止出现在 `tracing` 日志、报错信息与 SQLite 轨迹库中）；
+   - **Single-Flight 自动刷新**：并发请求遇到 Token 临期（提前 60–120s 预刷新）或上游返回 `401` 时，通过异步 Single-Flight 锁合并为单次刷新，避免 Refresh Token 轮转并发失效；刷新彻底失效时显式返回 `AuthError::ReauthRequired` 引导重新授权；
+   - **凭证安全存储**：抽象 `SecretStore` Trait，默认支持系统钥匙串（Linux Secret Service / macOS Keychain）及 `0600` 权限加密本地凭证文件；`kernel-gateway` / CLI 在 Phase 3/7 提供设备码登录（输出 `verification_uri` + `user_code` 并后台轮询）与账号状态管理接口。
+3. **双计费账本与配额路由（`ledger.rs` + `router.rs`）**：
+   - `BillingMode` 区分 `PayAsYouGo`（按 Token 估算真实费用）与 `Subscription { plan_tier, quota_window }`（追踪订阅窗口请求数、Token 用量与限流冷却状态，增量费用记 `$0`），直连户部统计报表；
+   - 遇到订阅 `429` / `Retry-After` 限流时自动标记账号进入冷却窗口，按配置回落到备用订阅账号、本地 Ollama 或 API Key 备援，并可通知 Harness 提高 JEPA Fast-Path 权重以节省订阅额度。
 
 ---
 
@@ -418,7 +435,7 @@ JEPA 不直接生成自由自然语言，而是作用于**有限、可校验的�
 | **Phase 0** | `refactor/00-rust-workspace-bootstrap` | 搭建 Rust Workspace 骨架与基础运行态 | 本地 Rust 工具链（已确认 `rustc 1.100.1` 可用） | `Cargo.toml`、`rust-toolchain.toml`、7 个 crate 空骨架、`kernel-gateway` 配置加载 + `tracing` + 运行目录自动初始化 + `/` 与 `/health` 路由；更新 `.gitignore`（加入 `target/`） | `cargo check --workspace`、`cargo test --workspace` 全通；启动后 `/health` 返回 200 且字段与旧 `app/main.py` 兼容；环境变量覆盖单测通过 |
 | **Phase 1** | `refactor/01-rust-domain-kernel` | 完整迁移并强化领域内核 | Phase 0 完成 | `kernel-domain` 全部模块：角色/部门/端点枚举、`SanitizedDecree`、`Decree`、`CabinetDraft`、`StateChange`、通信白名单矩阵、奏章状态机、不可变领域事件 | 100% 复刻并超越原 `tests/test_{models,permissions,state_machine,base_agent}.py` 全部断言；新增 `proptest` 属性测试覆盖状态机不可达非法边与越权矩阵穷举 |
 | **Phase 2** | `refactor/02-agent-harness-loop` | 落地新一代分层 Harness Loop 核心 | Phase 1 完成 | `kernel-harness`：`CourtOrchestrationLoop`、`RoleExecutionHarness`（6 阶段循环）、`PolicyGate`、SQLite `CheckpointStore`、`TrajectoryRecorder`、`HarnessHook`、子任务 DAG 调度与取消传播 | 使用 Mock Decision Engine 跑通：完整正常流转、皇帝批红挂起与重启后断点恢复、驳回重拟、越权拦截审计、步数/死循环硬熔断、并发子任务取消测试 |
-| **Phase 3** | `refactor/03-llm-and-court-agents` | 落地 LLM 适配层与前殿/内阁角色 | Phase 2 完成 | `kernel-llm`（OpenAI/Anthropic/Ollama/Mock Provider、结构化输出校验、Token 账本）；`kernel-agents`：`CrownPrinceAgent`（保留完整东宫提示词与 `<chat>/<decree>` 契约）、`ConsortAgent`、`CabinetAgent`（票拟+内部自审修订）、`HeraldAgent` | 复刻原 `test_crown_prince.py` 全部测试；无真实外部 API 下用 Mock Provider 跑通“皇帝 -> 太子清洗 -> 内阁票拟自审 -> 挂起等批红 -> 批红通过/驳回重拟 -> 早朝官播报”完整闭环 |
+| **Phase 3** | `refactor/03-llm-and-court-agents` | 落地 LLM 适配层（含订阅 OAuth）与前殿/内阁角色 | Phase 2 完成 | `kernel-llm`（OpenAI/Anthropic/Ollama/Mock Provider、API Key + OAuth PKCE/Device Code 订阅鉴权、Single-Flight Token 刷新与 `SecretStore`、结构化输出校验、双计费账本与限流降级）；`kernel-agents`：`CrownPrinceAgent`、`ConsortAgent`、`CabinetAgent`、`HeraldAgent` | 复刻原 `test_crown_prince.py` 全部测试；`wiremock` 覆盖 Device Code 轮询、并发 Single-Flight 刷新去重、`401` 重试、`429` 冷却降级与 Token 零日志泄漏；Mock Provider 跑通前殿/内阁/批红/早朝官闭环 |
 | **Phase 4** | `refactor/04-jepa-core-and-shadow` | 落地 JEPA 推理引擎与 Shadow Mode 接入 | Phase 2、3 完成 | `kernel-jepa`：潜状态编码器、动作空间定义、能量函数与 K 步 MPC Planner、Surprise 检测器、冷启动 `PrototypeJepaEngine`、`ort` ONNX 推理后端接口、Harness Shadow Mode 集成与轨迹采集落盘 | JEPA 单元测试（能量单调性、停滞惩罚、Surprise 触发、门控三路分流）；Shadow Mode 集成测试验证零侵入主链路、每步轨迹完整写入 SQLite 且 P99 额外开销 < 15ms |
 | **Phase 5** | `refactor/05-runtime-departments-sandbox` | 落地六部、工具/技能治理、沙箱与队列 | Phase 2、3 完成 | `kernel-runtime`：SQLite 持久化任务队列、Workspace 沙箱隔离、固定化首批工具（文件/检索/Shell/测试/文档）、技能包加载器（`SKILL.md + scripts/`）、分层记忆（短期会话 + 嵌入式向量）；`kernel-agents/departments` 六部实现与吏部权限策略表 | 沙箱越界逃逸防护专项测试（`../`、软链接、超限命令）；六部授权工具成功执行测试 + 未授权调用被 `PolicyGate` 拒绝并留审计日志测试；队列重试与皇帝取消集成测试 |
 | **Phase 6** | `refactor/06-jepa-training-and-fastpath` | 打通 JEPA 训练闭环与 Fast-Path 灰度放量 | Phase 4、5 完成 | `python/jepa_trainer/`（轨迹读取、Context/EMA Target/Predictor 模型、VICReg 防坍缩损失、训练与离线回放评测脚本、ONNX 导出脚本）；Rust 侧 ONNX 权重热加载与分级 Feature Flag 灰度控制 | 合成 + 实采轨迹完成端到端训练并导出 ONNX；Rust `ort` 成功加载推理且与 PyTorch 数值误差 `< 1e-4`；对比基准报告验证 Fast-Path 延迟下降与 Token 节省，且高风险动作零误放行 |
@@ -436,6 +453,7 @@ JEPA 不直接生成自由自然语言，而是作用于**有限、可校验的�
 | 本地持久化 | `sqlx`（SQLite WAL）或 `rusqlite` | 单文件事务安全、零运维，同时承载状态、队列、Checkpoint、审计与 JEPA 轨迹 |
 | 向量检索 | `sqlite-vec` 或 `usearch` | 嵌入式轻量向量近邻检索，彻底取代重型外部向量服务 |
 | JEPA 推理 | `ort`（ONNX Runtime Rust 绑定）+ `ndarray` | 推理性能顶尖、支持 INT8/FP16 量化、完美对接 PyTorch 导出产物，无需 Python 运行时 |
+| LLM 鉴权与凭证 | `reqwest` + `oauth2`（或轻量自研 PKCE/Device Code）+ `secrecy` + `keyring` | 统一支持 API Key 与 OAuth 订阅刷新，内存与日志自动脱敏，系统钥匙串/加密文件托管凭证 |
 | 错误与日志 | `thiserror` + `anyhow` + `tracing` + `tracing-subscriber` | 领域层强类型错误、应用层结构化链路追踪 |
 | 测试与验证 | `tokio::test` + `proptest` + `wiremock` + `criterion` | 异步测试、状态机属性测试、LLM HTTP 契约 Mock、JEPA 推理微基准压测 |
 
