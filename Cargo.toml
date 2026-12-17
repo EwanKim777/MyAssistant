@@ -19,6 +19,7 @@ license = "MIT"
 [workspace.dependencies]
 anyhow = "1.0"
 axum = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 dotenvy = "0.15"
 http-body-util = "0.1"
 serde = { version = "1.0", features = ["derive"] }
@@ -29,6 +30,7 @@ tokio = { version = "1.52", features = ["macros", "net", "rt-multi-thread", "sig
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
+uuid = { version = "1.23", features = ["serde", "v4"] }
 
 kernel-domain = { path = "crates/kernel-domain" }
 kernel-jepa = { path = "crates/kernel-jepa" }
