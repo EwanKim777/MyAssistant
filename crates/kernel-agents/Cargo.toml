@@ -1,0 +1,16 @@
+[package]
+name = "kernel-agents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Cabinet-system agent roles for MyAssistant (Phase 0 skeleton)"
+
+[dependencies]
+kernel-domain.workspace = true
+kernel-harness.workspace = true
+kernel-llm.workspace = true
+kernel-runtime.workspace = true
+
+[lints]
+workspace = true

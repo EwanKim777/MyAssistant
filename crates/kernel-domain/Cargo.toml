@@ -1,0 +1,12 @@
+[package]
+name = "kernel-domain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Pure domain kernel for MyAssistant (Phase 0 skeleton)"
+
+[dependencies]
+
+[lints]
+workspace = true

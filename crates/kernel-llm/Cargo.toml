@@ -1,0 +1,13 @@
+[package]
+name = "kernel-llm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Unified LLM provider, structured output, and token ledger for MyAssistant (Phase 0 skeleton)"
+
+[dependencies]
+kernel-domain.workspace = true
+
+[lints]
+workspace = true

@@ -6,3 +6,11 @@ __pycache__/
 .idea/
 .vscode/
 %USERPROFILE%/
+
+# Rust
+/target/
+
+# Local env & runtime data
+.env
+data/
+workspace/

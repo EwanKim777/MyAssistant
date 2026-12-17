@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/kernel-domain",
+    "crates/kernel-jepa",
+    "crates/kernel-llm",
+    "crates/kernel-runtime",
+    "crates/kernel-harness",
+    "crates/kernel-agents",
+    "crates/kernel-gateway",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1.0"
+axum = "0.8"
+dotenvy = "0.15"
+http-body-util = "0.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tempfile = "3.27"
+thiserror = "2.0"
+tokio = { version = "1.52", features = ["macros", "net", "rt-multi-thread", "signal"] }
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
+
+kernel-domain = { path = "crates/kernel-domain" }
+kernel-jepa = { path = "crates/kernel-jepa" }
+kernel-llm = { path = "crates/kernel-llm" }
+kernel-runtime = { path = "crates/kernel-runtime" }
+kernel-harness = { path = "crates/kernel-harness" }
+kernel-agents = { path = "crates/kernel-agents" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

@@ -1,0 +1,13 @@
+[package]
+name = "kernel-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Local runtime infrastructure (storage, queue, sandbox, tools, memory) for MyAssistant (Phase 0 skeleton)"
+
+[dependencies]
+kernel-domain.workspace = true
+
+[lints]
+workspace = true

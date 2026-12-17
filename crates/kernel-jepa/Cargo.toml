@@ -1,0 +1,13 @@
+[package]
+name = "kernel-jepa"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Latent-space JEPA fast decision engine for MyAssistant (Phase 0 skeleton)"
+
+[dependencies]
+kernel-domain.workspace = true
+
+[lints]
+workspace = true
