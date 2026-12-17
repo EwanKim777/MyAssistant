@@ -1,3 +1,16 @@
+//! 核心领域模型与值对象模块。
+//!
+//! 本模块承接整个系统的纯领域数据结构，核心设计原则如下：
+//! 1. **角色与基础设施强隔离**：将 `AgentRole`（真正可持有身份与触发状态迁移的智能体）
+//!    与 `SystemEndpoint`（如任务队列 `TaskQueue`）在类型系统层面彻底分离，仅在通信矩阵中
+//!    通过 `CommunicationEndpoint` 联合枚举统一表示。
+//! 2. **私有字段 + 智能构造 + 反序列化防绕过**：所有核心实体（`AgentIdentity`、`SanitizedDecree`、
+//!    `Decree`、`SubTask`、`CabinetDraft`、`StateChange`）均隐藏内部字段并强制经由构造函数校验，
+//!    同时通过 `#[serde(try_from = "...Raw")]` 与 `#[serde(deny_unknown_fields)]` 防止外部
+//!    JSON 反序列化绕过空白裁剪、路径去重、时间单调性或 DAG 合法性约束。
+//! 3. **状态变更受控封装**：`Decree::with_transitioned_status` 仅对 crate 内（`pub(crate)`）可见，
+//!    强迫所有状态跃迁必须经由 `state_machine` 校验并伴随生成 `StateChange` 与 `DomainEvent`。
+
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
@@ -12,25 +25,36 @@ use crate::validation::{
     dedupe_paths, normalize_optional_text, normalize_required_text, normalize_string_mapping,
 };
 
-/// Returns the current UTC timestamp.
+/// 返回带 UTC 时区的当前时间戳。
+///
+/// 领域层统一使用 `DateTime<Utc>`，避免多模块持久化与日志追踪时出现本地时区歧义。
 pub fn utc_now() -> DateTime<Utc> {
     Utc::now()
 }
 
-/// The six executive departments in the Ming-style cabinet architecture.
+/// 明代内阁制架构下的六部执行部门枚举。
+///
+/// 在通信权限矩阵和状态机流转中，六部共享同一套“部门”级规则（且彼此禁止横向直连）；
+/// 在 `CapabilityPolicy` 工具/技能授权与内阁子任务派发中，则精确区分到具体部门。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DepartmentKind {
+    /// 工部：工程脚手架、基础设施搭建与配置落地。
     Works,
+    /// 兵部：核心业务逻辑研发、代码修改与单元测试。
     Military,
+    /// 礼部：文档规范、ADR 编写与知识归档。
     Rites,
+    /// 户部：Token 成本计量、配额统计与资源预算报表。
     Revenue,
+    /// 刑部：安全审计、高危命令护栏检查与合规校验。
     Justice,
+    /// 吏部：工具/技能 Capability 权限策略治理与角色能力管理。
     Personnel,
 }
 
 impl DepartmentKind {
-    /// Exhaustive list of all six departments.
+    /// 全部六个执行部门的穷举列表（用于全空间测试与权限矩阵展开）。
     pub const ALL: [Self; 6] = [
         Self::Works,
         Self::Military,
@@ -40,7 +64,7 @@ impl DepartmentKind {
         Self::Personnel,
     ];
 
-    /// Canonical snake_case identifier.
+    /// 返回部门的规范 `snake_case` 标识字符串。
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Works => "works",
@@ -59,20 +83,33 @@ impl fmt::Display for DepartmentKind {
     }
 }
 
-/// Agent roles capable of possessing an `AgentIdentity` and triggering state changes.
+/// 系统中真正的智能体角色枚举。
+///
+/// 只有此枚举成员才可以构造成 `AgentIdentity` 并作为 `StateChange` 的责任主体（`actor`）；
+/// 像 `TaskQueue` 这类基础设施端点被有意排除在本枚举之外，防止语义污染。
+///
+/// > **序列化格式备忘（参见决策 `D-08`）**：
+/// > `Department(kind)` 采用 Serde 默认外部标签格式，JSON 序列化为 `{"department":"works"}`，
+/// > 而 [`AgentRole::as_str`] 与 `Display` 输出为 `"department:works"`，后续跨边界对接需注意区分。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentRole {
+    /// 皇帝（人类决策者）：发起旨意、执行批红（批准/驳回）以及唯一拥有非终态取消权的角色。
     Emperor,
+    /// 太子（前殿入口分拣）：负责意图初判、闲聊分流、提示词清洗与生成 `SanitizedDecree`。
     CrownPrince,
+    /// 妃子（直连闲聊角色）：仅与皇帝对话，无文件/工具权限，不参与奏章流转。
     Consort,
+    /// 内阁首辅（票拟中枢）：负责分析旨意、拆解子任务 DAG、内部自审与汇总重拟。
     Cabinet,
+    /// 六部执行部门（按 [`DepartmentKind`] 细分具体职责）。
     Department(DepartmentKind),
+    /// 早朝官（确定性播报员）：0 LLM 调用，负责汇聚运行事件生成最终奏报并完成收口。
     Herald,
 }
 
 impl AgentRole {
-    /// Exhaustive list of all concrete agent roles across all six departments.
+    /// 涵盖全部独立角色与六个具体部门的 11 个具体角色穷举列表。
     pub const ALL: [Self; 11] = [
         Self::Emperor,
         Self::CrownPrince,
@@ -87,12 +124,12 @@ impl AgentRole {
         Self::Herald,
     ];
 
-    /// Returns `true` if this role belongs to one of the Six Departments.
+    /// 判断当前角色是否属于六部执行部门之一。
     pub const fn is_department(self) -> bool {
         matches!(self, Self::Department(_))
     }
 
-    /// Returns the department kind if this role is a department.
+    /// 若当前角色属于六部则返回对应的 [`DepartmentKind`]，否则返回 `None`。
     pub const fn department_kind(self) -> Option<DepartmentKind> {
         match self {
             Self::Department(kind) => Some(kind),
@@ -100,7 +137,7 @@ impl AgentRole {
         }
     }
 
-    /// Returns the coarse role category (`"department"` for any of the six departments).
+    /// 返回粗粒度角色分类名（所有六部统一返回 `"department"`，兼容旧版阶段 02/03 分类口径）。
     pub const fn category_str(self) -> &'static str {
         match self {
             Self::Emperor => "emperor",
@@ -112,7 +149,7 @@ impl AgentRole {
         }
     }
 
-    /// Canonical string representation distinguishing individual departments.
+    /// 返回区分具体六部（形如 `"department:works"`）的规范字符串标识。
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Emperor => "emperor",
@@ -136,19 +173,21 @@ impl fmt::Display for AgentRole {
     }
 }
 
-/// Non-agent system infrastructure endpoints allowed in the communication matrix.
+/// 通信矩阵中允许出现的非智能体系统基础设施端点。
+///
+/// 这些端点只作为通信目标或基础设施节点存在，不可充当状态迁移 `actor`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum SystemEndpoint {
-    /// Persistent asynchronous task queue (deserializes `"task_queue"` and legacy `"arq"`).
+    /// 持久化异步任务队列（序列化为 `"task_queue"`，反序列化同时兼容历史 `"arq"` 别名）。
     #[serde(rename = "task_queue", alias = "arq")]
     TaskQueue,
 }
 
 impl SystemEndpoint {
-    /// Exhaustive list of system endpoints.
+    /// 全部系统基础设施端点的穷举列表。
     pub const ALL: [Self; 1] = [Self::TaskQueue];
 
-    /// Canonical string identifier.
+    /// 返回基础设施端点的规范字符串标识。
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::TaskQueue => "task_queue",
@@ -162,16 +201,20 @@ impl fmt::Display for SystemEndpoint {
     }
 }
 
-/// Unified communication endpoint covering both agents and infrastructure endpoints.
+/// 统一的通信端点枚举，涵盖所有 [`AgentRole`] 与 [`SystemEndpoint`]。
+///
+/// 使用 `#[serde(untagged)]` 直接匹配内层枚举的序列化表示，保持 JSON 契约简洁兼容。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum CommunicationEndpoint {
+    /// 智能体角色端点。
     Agent(AgentRole),
+    /// 系统基础设施端点。
     System(SystemEndpoint),
 }
 
 impl CommunicationEndpoint {
-    /// Exhaustive list of all 12 communication endpoints.
+    /// 全部 12 个通信端点（11 个具体角色 + 1 个任务队列）的穷举列表。
     pub const ALL: [Self; 12] = [
         Self::Agent(AgentRole::Emperor),
         Self::Agent(AgentRole::CrownPrince),
@@ -187,7 +230,7 @@ impl CommunicationEndpoint {
         Self::System(SystemEndpoint::TaskQueue),
     ];
 
-    /// Canonical string identifier.
+    /// 返回通信端点的规范字符串标识。
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Agent(role) => role.as_str(),
@@ -214,24 +257,28 @@ impl fmt::Display for CommunicationEndpoint {
     }
 }
 
-/// Strongly-typed non-empty decree identifier (defaults to 32-char hex UUID v4).
+/// 强类型非空旨意唯一标识符（默认生成 32 位小写无横线十六进制 UUID v4）。
+///
+/// 通过私有内部字段与 `#[serde(try_from = "String")]` 保证任何构造或反序列化途径
+/// 都无法产生空字符串或纯空白 ID。
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct DecreeId(String);
 
 impl DecreeId {
-    /// Generates a new 32-char lowercase hex UUID v4 matching Python `uuid4().hex`.
+    /// 生成新的 32 位小写无横线 UUID v4，格式与 Python `uuid4().hex` 完全一致，
+    /// 便于日志索引、数据库主键及安全文件名拼接。
     pub fn new_v4() -> Self {
         Self(Uuid::new_v4().simple().to_string())
     }
 
-    /// Wraps an existing identifier string after trimming and blank rejection.
+    /// 封装已有标识字符串，执行首尾裁剪并拒绝空白输入。
     pub fn new(raw: impl AsRef<str>) -> Result<Self, DomainError> {
         let normalized = normalize_required_text(raw.as_ref(), "decree_id")?;
         Ok(Self(normalized))
     }
 
-    /// Returns the inner identifier slice.
+    /// 返回规范化后的内部标识切片。
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -257,7 +304,10 @@ impl fmt::Display for DecreeId {
     }
 }
 
-/// Minimal identity object for an agent role.
+/// 智能体最小身份值对象。
+///
+/// 仅包含角色、展示名称与可选工作区路径三个纯领域属性；
+/// `role` 字段类型限定为 [`AgentRole`]，从编译期彻底阻止基础设施端点冒充智能体身份。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "AgentIdentityRaw")]
 pub struct AgentIdentity {
@@ -266,6 +316,7 @@ pub struct AgentIdentity {
     workspace: Option<PathBuf>,
 }
 
+/// `AgentIdentity` 的反序列化影子结构，用于拦截未知字段并路由至智能构造函数。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AgentIdentityRaw {
@@ -284,7 +335,7 @@ impl TryFrom<AgentIdentityRaw> for AgentIdentity {
 }
 
 impl AgentIdentity {
-    /// Constructs a validated `AgentIdentity`, trimming and rejecting blank names.
+    /// 构造并校验 `AgentIdentity`：自动裁剪 `name` 首尾空白并拒绝空白名称。
     pub fn new(
         role: AgentRole,
         name: impl AsRef<str>,
@@ -298,24 +349,27 @@ impl AgentIdentity {
         })
     }
 
+    /// 返回智能体所属角色。
     pub const fn role(&self) -> AgentRole {
         self.role
     }
 
+    /// 返回规范化后的智能体展示名称。
     pub fn name(&self) -> &str {
         &self.name
     }
 
+    /// 返回绑定的沙箱工作区路径（如有）。
     pub fn workspace(&self) -> Option<&PathBuf> {
         self.workspace.as_ref()
     }
 
-    /// Checks whether this agent may send a message to `recipient`.
+    /// 判断当前智能体是否有权向指定接收端点发送消息。
     pub fn can_send_to(&self, recipient: impl Into<CommunicationEndpoint>) -> bool {
         evaluate_communication(self.role.into(), recipient.into()).allowed
     }
 
-    /// Enforces communication permission, returning `DomainError::PermissionDenied` if disallowed.
+    /// 强制校验通信权限；若不被允许则返回 [`DomainError::PermissionDenied`]。
     pub fn require_can_send_to(
         &self,
         recipient: impl Into<CommunicationEndpoint>,
@@ -329,23 +383,32 @@ impl AgentIdentity {
     }
 }
 
-/// Core 9-status decree lifecycle enum.
+/// 奏章在生命周期中的 9 个核心状态枚举。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DecreeStatus {
+    /// 已接旨入队：太子完成清洗并送入任务队列，等待内阁接手。
     Received,
+    /// 票拟中：内阁正在分析旨意、拆解子任务并自审方案。
     Drafting,
+    /// 待批红：内阁已提交票拟，系统在此节点挂起等待皇帝审批（HITL）。
     Drafted,
+    /// 已准奏：皇帝批红通过，待六部领旨执行。
     Approved,
+    /// 执行中：六部正在各自沙箱中并发或按 DAG 依赖推进子任务。
     Executing,
+    /// 呈报中：六部执行完毕，汇总成果移交早朝官生成奏报。
     Reporting,
+    /// 已办结（终态）：早朝官完成播报，旨意闭环。
     Completed,
+    /// 已失败（可由内阁重新起草恢复）：票拟或执行环节出现阻断性错误。
     Failed,
+    /// 已撤销（终态）：仅皇帝可在非终态下主动撤销旨意。
     Cancelled,
 }
 
 impl DecreeStatus {
-    /// Exhaustive list of all nine statuses.
+    /// 全部 9 个状态的穷举数组，供状态机全空间验证使用。
     pub const ALL: [Self; 9] = [
         Self::Received,
         Self::Drafting,
@@ -358,12 +421,12 @@ impl DecreeStatus {
         Self::Cancelled,
     ];
 
-    /// Marks terminal statuses (`completed` and `cancelled`).
+    /// 判断当前状态是否为不可再迁移的终态（`completed` 或 `cancelled`）。
     pub const fn is_terminal(self) -> bool {
         matches!(self, Self::Completed | Self::Cancelled)
     }
 
-    /// Canonical snake_case identifier.
+    /// 返回状态的规范 `snake_case` 字符串标识。
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Received => "received",
@@ -385,7 +448,10 @@ impl fmt::Display for DecreeStatus {
     }
 }
 
-/// Structured sanitized decree emitted by the Crown Prince ingress stage.
+/// 太子前殿清洗后产出的结构化旨意结果。
+///
+/// 承接“原始用户消息”到“可进入领域流程的规范化数据”的转换，
+/// 提前完成文本裁剪、路径保序去重与元数据清理，后续内阁无需重复正则解析。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "SanitizedDecreeRaw")]
 pub struct SanitizedDecree {
@@ -397,6 +463,7 @@ pub struct SanitizedDecree {
     extracted_metadata: BTreeMap<String, String>,
 }
 
+/// `SanitizedDecree` 的反序列化影子结构，拒绝未知字段。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SanitizedDecreeRaw {
@@ -426,7 +493,11 @@ impl TryFrom<SanitizedDecreeRaw> for SanitizedDecree {
 }
 
 impl SanitizedDecree {
-    /// Constructs a validated `SanitizedDecree`, normalizing text, paths, and metadata.
+    /// 构造经过完整校验与归一化的 [`SanitizedDecree`]。
+    ///
+    /// - 必填文本（`raw_message`、`title`、`note`、`cleaned_text`）自动裁剪并拒绝纯空白；
+    /// - `extracted_paths` 执行裁剪、去空与保序去重；
+    /// - `extracted_metadata` 裁剪键值并丢弃空条目。
     pub fn new(
         raw_message: impl AsRef<str>,
         title: impl AsRef<str>,
@@ -445,46 +516,64 @@ impl SanitizedDecree {
         })
     }
 
+    /// 返回原始用户消息（保留用于审计与问题回溯）。
     pub fn raw_message(&self) -> &str {
         &self.raw_message
     }
 
+    /// 返回旨意短标题。
     pub fn title(&self) -> &str {
         &self.title
     }
 
+    /// 返回整理后的自然语言任务说明。
     pub fn note(&self) -> &str {
         &self.note
     }
 
+    /// 返回去除标记噪音后的主体文本。
     pub fn cleaned_text(&self) -> &str {
         &self.cleaned_text
     }
 
+    /// 返回已去重且保持首次出现顺序的目标路径列表。
     pub fn extracted_paths(&self) -> &[String] {
         &self.extracted_paths
     }
 
+    /// 返回已完成空白清理的有序元数据映射。
     pub fn extracted_metadata(&self) -> &BTreeMap<String, String> {
         &self.extracted_metadata
     }
 }
 
-/// Input bundle for constructing a `Decree` from explicit parts.
+/// 显式构造或反持久化 [`Decree`] 时使用的输入参数包。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecreeParts {
+    /// 旨意唯一标识。
     pub decree_id: DecreeId,
+    /// 原始用户消息。
     pub raw_message: String,
+    /// 旨意标题。
     pub title: String,
+    /// 旨意内容说明。
     pub note: String,
+    /// 当前所处状态。
     pub status: DecreeStatus,
+    /// 关联文件路径列表。
     pub extracted_paths: Vec<String>,
+    /// 关联元数据字典。
     pub extracted_metadata: BTreeMap<String, String>,
+    /// 创建时间（UTC）。
     pub created_at: DateTime<Utc>,
+    /// 最近更新时间（UTC，必须不早于 `created_at`）。
     pub updated_at: DateTime<Utc>,
 }
 
-/// Core decree domain entity entering the court lifecycle.
+/// 进入朝廷流转生命周期的核心旨意实体。
+///
+/// 除只读访问器外，唯一能修改 `status` 与 `updated_at` 的途径是仅 crate 内可见的
+/// `with_transitioned_status`，从而把状态合法性与时间戳单调性完全收敛到 `state_machine`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "DecreeRaw")]
 pub struct Decree {
@@ -499,6 +588,7 @@ pub struct Decree {
     updated_at: DateTime<Utc>,
 }
 
+/// `Decree` 的反序列化影子结构，兼容省略可选默认值并禁止未知字段。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DecreeRaw {
@@ -525,6 +615,7 @@ impl TryFrom<DecreeRaw> for Decree {
     fn try_from(raw: DecreeRaw) -> Result<Self, Self::Error> {
         let now = utc_now();
         let created_at = raw.created_at.unwrap_or(now);
+        // 若反序列化输入省略了 updated_at，则默认与 created_at 对齐以维持构造不变式。
         let updated_at = raw.updated_at.unwrap_or(created_at);
         Self::from_parts(DecreeParts {
             decree_id: raw.decree_id.unwrap_or_default(),
@@ -541,7 +632,10 @@ impl TryFrom<DecreeRaw> for Decree {
 }
 
 impl Decree {
-    /// Builds a `Decree` directly from an already-validated `SanitizedDecree`.
+    /// 直接从已通过校验的 [`SanitizedDecree`] 构造新旨意实体。
+    ///
+    /// 自动生成 32 位 UUID v4 并将 `created_at` 与 `updated_at` 对齐为同一 UTC 时间点；
+    /// `status` 传 `None` 时默认进入 [`DecreeStatus::Received`]。
     pub fn from_sanitized(sanitized: &SanitizedDecree, status: Option<DecreeStatus>) -> Self {
         let timestamp = utc_now();
         Self {
@@ -557,7 +651,7 @@ impl Decree {
         }
     }
 
-    /// Builds a `Decree` from explicit parts while enforcing all invariants.
+    /// 从显式字段包 [`DecreeParts`] 构造 [`Decree`]，并强制校验全部领域不变式。
     pub fn from_parts(parts: DecreeParts) -> Result<Self, DomainError> {
         if parts.updated_at < parts.created_at {
             return Err(DomainError::InvalidTimestampOrder {
@@ -579,43 +673,56 @@ impl Decree {
         })
     }
 
+    /// 返回旨意唯一标识。
     pub const fn decree_id(&self) -> &DecreeId {
         &self.decree_id
     }
 
+    /// 返回原始用户消息。
     pub fn raw_message(&self) -> &str {
         &self.raw_message
     }
 
+    /// 返回旨意标题。
     pub fn title(&self) -> &str {
         &self.title
     }
 
+    /// 返回旨意任务说明。
     pub fn note(&self) -> &str {
         &self.note
     }
 
+    /// 返回当前旨意状态。
     pub const fn status(&self) -> DecreeStatus {
         self.status
     }
 
+    /// 返回提取并去重后的路径列表。
     pub fn extracted_paths(&self) -> &[String] {
         &self.extracted_paths
     }
 
+    /// 返回规范化后的元数据键值字典。
     pub fn extracted_metadata(&self) -> &BTreeMap<String, String> {
         &self.extracted_metadata
     }
 
+    /// 返回旨意创建时间戳（UTC）。
     pub const fn created_at(&self) -> DateTime<Utc> {
         self.created_at
     }
 
+    /// 返回旨意最近更新时间戳（UTC）。
     pub const fn updated_at(&self) -> DateTime<Utc> {
         self.updated_at
     }
 
-    /// Internal-only helper invoked exclusively by `state_machine::transition_decree_at`.
+    /// 仅供 `state_machine::transition_decree_at` 调用的受控状态更新方法。
+    ///
+    /// 限制为 `pub(crate)` 以防外部模块绕过状态机直接篡改 `status`；
+    /// 同时强制校验 `changed_at >= self.updated_at`（借助构造期 `updated_at >= created_at`
+    /// 归纳保证永不早于创建时间），杜绝状态迁移时间倒流。
     pub(crate) fn with_transitioned_status(
         &self,
         new_status: DecreeStatus,
@@ -634,16 +741,19 @@ impl Decree {
     }
 }
 
-/// Self-review outcome produced by the Cabinet during drafting.
+/// 内阁票拟阶段的内部自审结论枚举。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewVerdict {
+    /// 自审通过：方案完整，可呈交皇帝批红。
     Approved,
+    /// 需内部修订：内阁仍需进一步补充拆解或风控说明。
     NeedsRevision,
+    /// 无法承接/驳回：旨意存在明显冲突或不可执行条件。
     Rejected,
 }
 
-/// Subtask routed from the Cabinet to a specific executive department.
+/// 内阁拆解并派发给具体某个执行部门的子任务节点。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "SubTaskRaw")]
 pub struct SubTask {
@@ -655,6 +765,7 @@ pub struct SubTask {
     estimated_files: Vec<String>,
 }
 
+/// `SubTask` 的反序列化影子结构，拒绝未知字段。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SubTaskRaw {
@@ -684,7 +795,10 @@ impl TryFrom<SubTaskRaw> for SubTask {
 }
 
 impl SubTask {
-    /// Constructs a validated `SubTask`.
+    /// 构造并校验单条子任务。
+    ///
+    /// 对 `depends_on` 与 `estimated_files` 均执行裁剪、去空和保序去重，
+    /// 其中 `depends_on` 去重同时保证后续 `validate_subtask_dag` 的入度计数精确无重边。
     pub fn new(
         subtask_id: impl AsRef<str>,
         title: impl AsRef<str>,
@@ -703,46 +817,61 @@ impl SubTask {
         })
     }
 
+    /// 返回子任务唯一 ID。
     pub fn subtask_id(&self) -> &str {
         &self.subtask_id
     }
 
+    /// 返回子任务标题。
     pub fn title(&self) -> &str {
         &self.title
     }
 
+    /// 返回子任务详细执行说明。
     pub fn description(&self) -> &str {
         &self.description
     }
 
+    /// 返回承接该子任务的六部执行部门。
     pub const fn department(&self) -> DepartmentKind {
         self.department
     }
 
+    /// 返回前置依赖的 `subtask_id` 列表。
     pub fn depends_on(&self) -> &[String] {
         &self.depends_on
     }
 
+    /// 返回预估涉及修改的文件路径列表。
     pub fn estimated_files(&self) -> &[String] {
         &self.estimated_files
     }
 }
 
-/// Input parameters for constructing a `CabinetDraft`.
+/// 构造 [`CabinetDraft`] 所需的输入参数结构体。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CabinetDraftInput {
+    /// 关联的旨意 ID。
     pub decree_id: DecreeId,
+    /// 票拟方案标题。
     pub title: String,
+    /// 内阁分析与总体思路。
     pub analysis: String,
+    /// 拆解后的六部子任务集合（构造时会校验 DAG 合法性）。
     pub subtasks: Vec<SubTask>,
+    /// 风险评估说明。
     pub risk_assessment: String,
+    /// 内阁内部自审意见。
     pub self_review_notes: String,
+    /// 本次自审结论。
     pub verdict: ReviewVerdict,
+    /// 全局预估受影响的文件路径列表。
     pub estimated_files: Vec<String>,
+    /// 内部自审修订轮次计数。
     pub revision_count: u32,
 }
 
-/// Structured cabinet proposal submitted to the Emperor for approval (`批红`).
+/// 内阁提交给皇帝进行“批红”审批的结构化票拟方案。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "CabinetDraftRaw")]
 pub struct CabinetDraft {
@@ -757,6 +886,7 @@ pub struct CabinetDraft {
     revision_count: u32,
 }
 
+/// `CabinetDraft` 的反序列化影子结构，拒绝未知字段。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CabinetDraftRaw {
@@ -793,8 +923,10 @@ impl TryFrom<CabinetDraftRaw> for CabinetDraft {
 }
 
 impl CabinetDraft {
-    /// Constructs a validated `CabinetDraft`, requiring subtasks when `verdict == Approved`
-    /// and ensuring the subtask dependency graph is a valid DAG.
+    /// 构造并校验 [`CabinetDraft`]。
+    ///
+    /// - 当 `verdict == ReviewVerdict::Approved` 时，要求 `subtasks` 至少包含一条子任务；
+    /// - 无论何种结论，均调用 `validate_subtask_dag` 拦截重复 ID、自依赖、未知依赖与依赖环。
     pub fn new(input: CabinetDraftInput) -> Result<Self, DomainError> {
         if input.verdict == ReviewVerdict::Approved && input.subtasks.is_empty() {
             return Err(DomainError::EmptyDraftSubtasks);
@@ -818,47 +950,56 @@ impl CabinetDraft {
         })
     }
 
+    /// 返回关联的旨意 ID。
     pub const fn decree_id(&self) -> &DecreeId {
         &self.decree_id
     }
 
+    /// 返回票拟标题。
     pub fn title(&self) -> &str {
         &self.title
     }
 
+    /// 返回内阁方案分析正文。
     pub fn analysis(&self) -> &str {
         &self.analysis
     }
 
+    /// 返回已通过 DAG 校验的子任务切片。
     pub fn subtasks(&self) -> &[SubTask] {
         &self.subtasks
     }
 
+    /// 返回风险评估说明。
     pub fn risk_assessment(&self) -> &str {
         &self.risk_assessment
     }
 
+    /// 返回内阁自审记录。
     pub fn self_review_notes(&self) -> &str {
         &self.self_review_notes
     }
 
+    /// 返回票拟自审结论。
     pub const fn verdict(&self) -> ReviewVerdict {
         self.verdict
     }
 
+    /// 返回去重后的预估涉及文件列表。
     pub fn estimated_files(&self) -> &[String] {
         &self.estimated_files
     }
 
+    /// 返回内部修订次数。
     pub const fn revision_count(&self) -> u32 {
         self.revision_count
     }
 }
 
-/// Immutable record of a single valid decree status transition.
+/// 一次合法旨意状态迁移的不可变审计记录。
 ///
-/// `actor` is typed as `AgentRole` so infrastructure endpoints can never be
-/// attributed as the responsible actor of a state change.
+/// `actor` 字段类型锁定为 [`AgentRole`]，从编译器与反序列化两方面
+/// 彻底杜绝 `TaskQueue` 等基础设施端点冒充状态迁移责任主体。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "StateChangeRaw")]
 pub struct StateChange {
@@ -870,6 +1011,7 @@ pub struct StateChange {
     changed_at: DateTime<Utc>,
 }
 
+/// `StateChange` 的反序列化影子结构，拒绝未知字段。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StateChangeRaw {
@@ -899,7 +1041,7 @@ impl TryFrom<StateChangeRaw> for StateChange {
 }
 
 impl StateChange {
-    /// Constructs a validated `StateChange`, rejecting no-op self-transitions.
+    /// 构造并校验 [`StateChange`]：禁止原地状态变更，并对存在的 `reason` 执行裁剪与拒空。
     pub fn new(
         decree_id: DecreeId,
         from_status: DecreeStatus,
@@ -925,32 +1067,46 @@ impl StateChange {
         })
     }
 
+    /// 返回所属旨意 ID。
     pub const fn decree_id(&self) -> &DecreeId {
         &self.decree_id
     }
 
+    /// 返回迁移前的源状态。
     pub const fn from_status(&self) -> DecreeStatus {
         self.from_status
     }
 
+    /// 返回迁移后的目标状态。
     pub const fn to_status(&self) -> DecreeStatus {
         self.to_status
     }
 
+    /// 返回触发本次迁移的责任角色。
     pub const fn actor(&self) -> AgentRole {
         self.actor
     }
 
+    /// 返回迁移附带的说明文本（如有）。
     pub fn reason(&self) -> Option<&str> {
         self.reason.as_deref()
     }
 
+    /// 返回本次状态迁移发生的 UTC 时间戳。
     pub const fn changed_at(&self) -> DateTime<Utc> {
         self.changed_at
     }
 }
 
+/// 校验内阁票拟中的子任务列表是否构成严格合法的有向无环图（DAG）。
+///
+/// 采用两遍扫描建图 + 非递归 Kahn 拓扑排序算法（时间复杂度 O(V + E)，无递归栈溢出风险）：
+/// 1. 索引唯一性检查：拒绝任何重复的 `subtask_id`；
+/// 2. 依赖边合法性检查：拒绝自依赖（自环）与引用不存在节点的悬空依赖；
+/// 3. 环路检测：依托 `SubTask::new` 已对 `depends_on` 去重的前提确保入度统计准确，
+///    若 Kahn 算法最终访问节点数少于总节点数，则判定存在依赖环。
 fn validate_subtask_dag(subtasks: &[SubTask]) -> Result<(), DomainError> {
+    // 第一遍扫描：建立 `subtask_id -> 切片下标` 映射，并拦截重复 ID。
     let mut index_by_id: HashMap<&str, usize> = HashMap::with_capacity(subtasks.len());
     for (idx, task) in subtasks.iter().enumerate() {
         if index_by_id.insert(task.subtask_id(), idx).is_some() {
@@ -960,6 +1116,7 @@ fn validate_subtask_dag(subtasks: &[SubTask]) -> Result<(), DomainError> {
         }
     }
 
+    // 第二遍扫描：构建反向邻接表（上游依赖 -> 下游任务）并统计每个节点的入度。
     let mut in_degree = vec![0usize; subtasks.len()];
     let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); subtasks.len()];
 
@@ -981,6 +1138,7 @@ fn validate_subtask_dag(subtasks: &[SubTask]) -> Result<(), DomainError> {
         }
     }
 
+    // Kahn 拓扑排序：从所有入度为 0 的无前置依赖任务出发逐层消去出边。
     let mut queue: VecDeque<usize> = in_degree
         .iter()
         .enumerate()
@@ -998,6 +1156,7 @@ fn validate_subtask_dag(subtasks: &[SubTask]) -> Result<(), DomainError> {
         }
     }
 
+    // 若存在未被消去入度的节点，说明残余子图中必然包含有向环。
     if visited != subtasks.len() {
         return Err(DomainError::CyclicSubtaskDependencies);
     }
