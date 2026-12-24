@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::DomainError;
+use crate::execution::{ModulationSpec, StructuralFingerprint};
 use crate::permissions::{PermissionDecision, evaluate_communication};
 use crate::validation::{
     dedupe_paths, normalize_optional_text, normalize_required_text, normalize_string_mapping,
@@ -763,9 +764,10 @@ pub struct SubTask {
     department: DepartmentKind,
     depends_on: Vec<String>,
     estimated_files: Vec<String>,
+    modulation: ModulationSpec,
 }
 
-/// `SubTask` 的反序列化影子结构，拒绝未知字段。
+/// `SubTask` 的反序列化影子结构，拒绝未知字段；缺省 `modulation` 自动回落保守默认策略。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SubTaskRaw {
@@ -777,25 +779,28 @@ struct SubTaskRaw {
     depends_on: Vec<String>,
     #[serde(default)]
     estimated_files: Vec<String>,
+    #[serde(default)]
+    modulation: ModulationSpec,
 }
 
 impl TryFrom<SubTaskRaw> for SubTask {
     type Error = DomainError;
 
     fn try_from(raw: SubTaskRaw) -> Result<Self, Self::Error> {
-        Self::new(
+        let task = Self::new(
             raw.subtask_id,
             raw.title,
             raw.description,
             raw.department,
             raw.depends_on,
             raw.estimated_files,
-        )
+        )?;
+        Ok(task.with_modulation(raw.modulation))
     }
 }
 
 impl SubTask {
-    /// 构造并校验单条子任务。
+    /// 构造并校验单条子任务（默认挂载最保守的 [`ModulationSpec::default`]）。
     ///
     /// 对 `depends_on` 与 `estimated_files` 均执行裁剪、去空和保序去重，
     /// 其中 `depends_on` 去重同时保证后续 `validate_subtask_dag` 的入度计数精确无重边。
@@ -814,7 +819,14 @@ impl SubTask {
             department,
             depends_on: dedupe_paths(depends_on),
             estimated_files: dedupe_paths(estimated_files),
+            modulation: ModulationSpec::default(),
         })
+    }
+
+    /// 为子任务挂载 Configurator 下发的符号层 [`ModulationSpec`] 动态调制规约。
+    pub fn with_modulation(mut self, modulation: ModulationSpec) -> Self {
+        self.modulation = modulation;
+        self
     }
 
     /// 返回子任务唯一 ID。
@@ -845,6 +857,11 @@ impl SubTask {
     /// 返回预估涉及修改的文件路径列表。
     pub fn estimated_files(&self) -> &[String] {
         &self.estimated_files
+    }
+
+    /// 返回挂载在该子任务上的 Configurator 动态调制规约。
+    pub const fn modulation(&self) -> &ModulationSpec {
+        &self.modulation
     }
 }
 
@@ -1162,4 +1179,184 @@ fn validate_subtask_dag(subtasks: &[SubTask]) -> Result<(), DomainError> {
     }
 
     Ok(())
+}
+
+/// 皇帝批红决策动作枚举（对应 `/api/v1/decrees/{id}/approval`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "decision",
+    rename_all = "snake_case",
+    try_from = "ImperialApprovalActionRaw"
+)]
+pub enum ImperialApprovalAction {
+    /// 批红通过：放行进入六部执行阶段。
+    Approve,
+    /// 驳回重拟：退回内阁并附带必填修改意见。
+    Reject {
+        /// 驳回原因或修改要求（裁剪后非空）。
+        feedback: String,
+    },
+    /// 皇帝亲裁：直接下达权威指示覆写或引导后续执行。
+    DirectOverride {
+        /// 亲裁指示正文（裁剪后非空）。
+        instruction: String,
+    },
+    /// 取消旨意：将未终态旨意终止至 `Cancelled`。
+    Cancel {
+        /// 可选取消说明（存在时裁剪后非空）。
+        reason: Option<String>,
+    },
+}
+
+/// `ImperialApprovalAction` 的反序列化影子枚举，拒绝未知字段并路由至智能构造器。
+#[derive(Debug, Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
+enum ImperialApprovalActionRaw {
+    Approve,
+    Reject {
+        feedback: String,
+    },
+    DirectOverride {
+        instruction: String,
+    },
+    Cancel {
+        #[serde(default)]
+        reason: Option<String>,
+    },
+}
+
+impl TryFrom<ImperialApprovalActionRaw> for ImperialApprovalAction {
+    type Error = DomainError;
+
+    fn try_from(raw: ImperialApprovalActionRaw) -> Result<Self, Self::Error> {
+        match raw {
+            ImperialApprovalActionRaw::Approve => Ok(Self::approve()),
+            ImperialApprovalActionRaw::Reject { feedback } => Self::reject(feedback),
+            ImperialApprovalActionRaw::DirectOverride { instruction } => {
+                Self::direct_override(instruction)
+            }
+            ImperialApprovalActionRaw::Cancel { reason } => Self::cancel(reason.as_deref()),
+        }
+    }
+}
+
+impl ImperialApprovalAction {
+    /// 构造“批红通过”动作。
+    pub const fn approve() -> Self {
+        Self::Approve
+    }
+
+    /// 构造“驳回重拟”动作，校验 `feedback` 裁剪后非空。
+    pub fn reject(feedback: impl AsRef<str>) -> Result<Self, DomainError> {
+        Ok(Self::Reject {
+            feedback: normalize_required_text(feedback.as_ref(), "feedback")?,
+        })
+    }
+
+    /// 构造“皇帝亲裁”动作，校验 `instruction` 裁剪后非空。
+    pub fn direct_override(instruction: impl AsRef<str>) -> Result<Self, DomainError> {
+        Ok(Self::DirectOverride {
+            instruction: normalize_required_text(instruction.as_ref(), "instruction")?,
+        })
+    }
+
+    /// 构造“取消旨意”动作，若提供 `reason` 则校验裁剪后非空。
+    pub fn cancel(reason: Option<&str>) -> Result<Self, DomainError> {
+        Ok(Self::Cancel {
+            reason: normalize_optional_text(reason, "reason")?,
+        })
+    }
+}
+
+/// 绑定可选桌面结构指纹的皇帝批红命令实体。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ImperialApprovalCommandRaw")]
+pub struct ImperialApprovalCommand {
+    decree_id: DecreeId,
+    action: ImperialApprovalAction,
+    expected_fingerprint: Option<StructuralFingerprint>,
+    decided_at: DateTime<Utc>,
+}
+
+/// `ImperialApprovalCommand` 的反序列化影子结构，拒绝未知字段。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImperialApprovalCommandRaw {
+    decree_id: DecreeId,
+    action: ImperialApprovalAction,
+    #[serde(default)]
+    expected_fingerprint: Option<StructuralFingerprint>,
+    #[serde(default)]
+    decided_at: Option<DateTime<Utc>>,
+}
+
+impl TryFrom<ImperialApprovalCommandRaw> for ImperialApprovalCommand {
+    type Error = DomainError;
+
+    fn try_from(raw: ImperialApprovalCommandRaw) -> Result<Self, Self::Error> {
+        Ok(Self::new(
+            raw.decree_id,
+            raw.action,
+            raw.expected_fingerprint,
+            raw.decided_at.unwrap_or_else(utc_now),
+        ))
+    }
+}
+
+impl ImperialApprovalCommand {
+    /// 构造皇帝批红命令实体。
+    pub const fn new(
+        decree_id: DecreeId,
+        action: ImperialApprovalAction,
+        expected_fingerprint: Option<StructuralFingerprint>,
+        decided_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            decree_id,
+            action,
+            expected_fingerprint,
+            decided_at,
+        }
+    }
+
+    /// 校验恢复现场的桌面结构指纹是否仍与本次批红绑定的指纹一致。
+    ///
+    /// 若批红绑定了 `expected_fingerprint`，而恢复现场缺失当前指纹或任意字段发生漂移，
+    /// 立即返回 [`DomainError::ApprovalTargetChanged`] 作废本次批红。
+    pub fn verify_fingerprint(
+        &self,
+        current: Option<&StructuralFingerprint>,
+    ) -> Result<(), DomainError> {
+        let Some(expected) = self.expected_fingerprint.as_ref() else {
+            return Ok(());
+        };
+        let Some(actual) = current else {
+            return Err(DomainError::ApprovalTargetChanged {
+                field: "expected_fingerprint",
+                expected: expected.root_id().to_string(),
+                actual: "<missing>".to_string(),
+            });
+        };
+        expected.verify_unchanged(actual)
+    }
+
+    /// 返回关联的旨意 ID。
+    pub const fn decree_id(&self) -> &DecreeId {
+        &self.decree_id
+    }
+
+    /// 返回皇帝批红动作。
+    pub const fn action(&self) -> &ImperialApprovalAction {
+        &self.action
+    }
+
+    /// 返回绑定的桌面非像素结构指纹（如有）。
+    pub const fn expected_fingerprint(&self) -> Option<&StructuralFingerprint> {
+        self.expected_fingerprint.as_ref()
+    }
+
+    /// 返回批红决策发生的 UTC 时间戳。
+    pub const fn decided_at(&self) -> DateTime<Utc> {
+        self.decided_at
+    }
 }

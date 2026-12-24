@@ -8,8 +8,11 @@
 use chrono::{DateTime, Utc};
 use thiserror::Error;
 
+use crate::execution::ExecutionCertainty;
 use crate::models::{AgentRole, DecreeStatus};
-use crate::permissions::{CapabilityDecision, GovernanceStage, PermissionDecision};
+use crate::permissions::{
+    AssessmentGrade, CapabilityDecision, GovernanceStage, PermissionDecision,
+};
 
 /// `kernel-domain` 的强类型领域错误枚举。
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -150,4 +153,59 @@ pub enum DomainError {
     /// 智能体调用工具或技能时未获得所需作用域的 Capability 授权（Fail-Closed）。
     #[error("{0}")]
     CapabilityDenied(CapabilityDecision),
+
+    /// 数值参数不符合领域约束（如权重出现 `NaN`/`Inf`/负数，或基点超过 `10_000`）。
+    #[error("invalid numeric parameter '{field}': {reason}")]
+    InvalidNumericParameter {
+        /// 触发校验失败的参数名称。
+        field: &'static str,
+        /// 具体的数值约束违规说明。
+        reason: &'static str,
+    },
+
+    /// Configurator 动态调制规约未允许任何执行通道（空掩码会导致任务无法派发）。
+    #[error("modulation spec must allow at least one execution lane")]
+    EmptyAllowedLanes,
+
+    /// 屏幕或窗口几何矩形非法（宽高必须严格大于 0）。
+    #[error(
+        "invalid geometry for '{field}': width ({width}) and height ({height}) must be positive"
+    )]
+    InvalidGeometry {
+        /// 触发校验失败的几何字段名称。
+        field: &'static str,
+        /// 非法宽度值。
+        width: u32,
+        /// 非法高度值。
+        height: u32,
+    },
+
+    /// 皇帝批红恢复时桌面非像素结构指纹发生变更，原批红自动作废并需重新观测审批。
+    #[error(
+        "imperial approval invalidated because desktop target changed on '{field}' (expected {expected}, got {actual})"
+    )]
+    ApprovalTargetChanged {
+        /// 首个发生漂移的结构指纹字段名称。
+        field: &'static str,
+        /// 批红挂起时记录的期望值字符串。
+        expected: String,
+        /// 恢复现场实时采集到的当前值字符串。
+        actual: String,
+    },
+
+    /// 吏部技能考核报告中的评级与合规核验结论自相矛盾。
+    #[error("inconsistent assessment grade '{grade}': {reason}")]
+    InconsistentAssessmentGrade {
+        /// 被提交的考核等级。
+        grade: AssessmentGrade,
+        /// 矛盾原因说明。
+        reason: &'static str,
+    },
+
+    /// 权威门禁拒绝事件不允许携带 `Confirmed`（已确认生效）的结果确定性。
+    #[error("authoritative gate rejection cannot have certainty '{certainty}'")]
+    InvalidGateRejectionCertainty {
+        /// 非法传入的结果确定性枚举值。
+        certainty: ExecutionCertainty,
+    },
 }

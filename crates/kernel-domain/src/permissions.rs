@@ -186,6 +186,8 @@ pub enum ResourceKind {
     Tool(ResourceId),
     /// 技能包资产（对应 `SKILL.md + scripts/` 扩展能力）。
     Skill(ResourceId),
+    /// 细粒度系统级高危能力开关（如 `computer.clipboard.write`、`computer.physical_input`）。
+    SystemCapability(ResourceId),
 }
 
 /// `ResourceKind` 的反序列化影子枚举，拒绝未知字段并路由至智能构造器。
@@ -199,6 +201,7 @@ pub enum ResourceKind {
 enum ResourceKindRaw {
     Tool(String),
     Skill(String),
+    SystemCapability(String),
 }
 
 impl TryFrom<ResourceKindRaw> for ResourceKind {
@@ -208,6 +211,7 @@ impl TryFrom<ResourceKindRaw> for ResourceKind {
         match raw {
             ResourceKindRaw::Tool(id) => Self::tool(id),
             ResourceKindRaw::Skill(id) => Self::skill(id),
+            ResourceKindRaw::SystemCapability(id) => Self::system_capability(id),
         }
     }
 }
@@ -229,10 +233,17 @@ impl ResourceKind {
         )?)?))
     }
 
+    /// 构造经过校验与归一化的细粒度系统能力标识（空白报错字段名为 `"capability_id"`）。
+    pub fn system_capability(id: impl AsRef<str>) -> Result<Self, DomainError> {
+        Ok(Self::SystemCapability(ResourceId::new(
+            normalize_required_text(id.as_ref(), "capability_id")?,
+        )?))
+    }
+
     /// 返回归一化后的底层资源 ID 字符串切片。
     pub fn id(&self) -> &str {
         match self {
-            Self::Tool(id) | Self::Skill(id) => id.as_str(),
+            Self::Tool(id) | Self::Skill(id) | Self::SystemCapability(id) => id.as_str(),
         }
     }
 }
@@ -242,6 +253,7 @@ impl fmt::Display for ResourceKind {
         match self {
             Self::Tool(id) => write!(f, "tool:{id}"),
             Self::Skill(id) => write!(f, "skill:{id}"),
+            Self::SystemCapability(id) => write!(f, "capability:{id}"),
         }
     }
 }
@@ -470,5 +482,205 @@ impl GovernanceStage {
 impl fmt::Display for GovernanceStage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+/// 吏部发起的四阶治理提案动作类别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GovernanceProposalKind {
+    /// 首次接入新工具/技能或授权记录。
+    Install,
+    /// 升级既有工具/技能版本或扩大作用域。
+    Upgrade,
+    /// 考核退化或风险收敛后降级至更保守版本/作用域。
+    Downgrade,
+    /// 回滚至上一已验证的黄金版本。
+    Rollback,
+    /// 彻底吊销对应授权并下线资产。
+    Revoke,
+}
+
+impl GovernanceProposalKind {
+    /// 返回规范 `snake_case` 标识。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Install => "install",
+            Self::Upgrade => "upgrade",
+            Self::Downgrade => "downgrade",
+            Self::Rollback => "rollback",
+            Self::Revoke => "revoke",
+        }
+    }
+}
+
+impl fmt::Display for GovernanceProposalKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// 吏部联合户部、刑部出具的部门技能定期考核评级。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssessmentGrade {
+    /// 优秀：通过率、成本与零越权均达标且可作为示范模板归档。
+    Exemplary,
+    /// 合格：满足继续挂载与线上运行标准。
+    Qualified,
+    /// 退化：质量或成本指标下降，需发起培训修订或降级提案。
+    Degraded,
+    /// 违规回滚：检出越权或安全违规，必须强制发起回滚/吊销提案。
+    ViolationRollback,
+}
+
+impl AssessmentGrade {
+    /// 判断该考核等级是否要求吏部强制发起整改/降级/回滚提案。
+    pub const fn requires_remediation(self) -> bool {
+        matches!(self, Self::Degraded | Self::ViolationRollback)
+    }
+
+    /// 返回规范 `snake_case` 标识。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Exemplary => "exemplary",
+            Self::Qualified => "qualified",
+            Self::Degraded => "degraded",
+            Self::ViolationRollback => "violation_rollback",
+        }
+    }
+}
+
+impl fmt::Display for AssessmentGrade {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// 构造 [`SkillAssessmentReport`] 所需的输入参数结构体。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillAssessmentInput {
+    /// 被考核的六部执行部门。
+    pub department: DepartmentKind,
+    /// 被考核的技能包标识。
+    pub skill_id: ResourceId,
+    /// 本次考核使用的黄金基准评测集 ID。
+    pub eval_suite_id: String,
+    /// 基准集通过率（基点制 `0..=10_000`，`10_000` 表示 100%）。
+    pub pass_rate_bps: u16,
+    /// 刑部核验是否全程零越权/零违规。
+    pub zero_violation_verified: bool,
+    /// 本次考核最终评级。
+    pub grade: AssessmentGrade,
+    /// 考核摘要说明（含户部成本/耗时或刑部违规要点）。
+    pub summary: String,
+}
+
+/// 吏部定期技能考核报告不可变值对象。
+///
+/// 核心领域不变式：
+/// - `pass_rate_bps <= 10_000`；
+/// - 当 `zero_violation_verified == false` 时，`grade` **必须**为 [`AssessmentGrade::ViolationRollback`]。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "SkillAssessmentReportRaw")]
+pub struct SkillAssessmentReport {
+    department: DepartmentKind,
+    skill_id: ResourceId,
+    eval_suite_id: String,
+    pass_rate_bps: u16,
+    zero_violation_verified: bool,
+    grade: AssessmentGrade,
+    summary: String,
+}
+
+/// `SkillAssessmentReport` 的反序列化影子结构，拒绝未知字段。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillAssessmentReportRaw {
+    department: DepartmentKind,
+    skill_id: ResourceId,
+    eval_suite_id: String,
+    pass_rate_bps: u16,
+    zero_violation_verified: bool,
+    grade: AssessmentGrade,
+    summary: String,
+}
+
+impl TryFrom<SkillAssessmentReportRaw> for SkillAssessmentReport {
+    type Error = DomainError;
+
+    fn try_from(raw: SkillAssessmentReportRaw) -> Result<Self, Self::Error> {
+        Self::new(SkillAssessmentInput {
+            department: raw.department,
+            skill_id: raw.skill_id,
+            eval_suite_id: raw.eval_suite_id,
+            pass_rate_bps: raw.pass_rate_bps,
+            zero_violation_verified: raw.zero_violation_verified,
+            grade: raw.grade,
+            summary: raw.summary,
+        })
+    }
+}
+
+impl SkillAssessmentReport {
+    /// 构造并校验技能考核报告，强制执行通过率上界与“违规必回滚”不变式。
+    pub fn new(input: SkillAssessmentInput) -> Result<Self, DomainError> {
+        if input.pass_rate_bps > 10_000 {
+            return Err(DomainError::InvalidNumericParameter {
+                field: "pass_rate_bps",
+                reason: "must be in range 0..=10000",
+            });
+        }
+        if !input.zero_violation_verified && input.grade != AssessmentGrade::ViolationRollback {
+            return Err(DomainError::InconsistentAssessmentGrade {
+                grade: input.grade,
+                reason: "security violation requires ViolationRollback grade",
+            });
+        }
+
+        Ok(Self {
+            department: input.department,
+            skill_id: input.skill_id,
+            eval_suite_id: normalize_required_text(&input.eval_suite_id, "eval_suite_id")?,
+            pass_rate_bps: input.pass_rate_bps,
+            zero_violation_verified: input.zero_violation_verified,
+            grade: input.grade,
+            summary: normalize_required_text(&input.summary, "summary")?,
+        })
+    }
+
+    /// 返回被考核的部门。
+    pub const fn department(&self) -> DepartmentKind {
+        self.department
+    }
+
+    /// 返回被考核技能包标识。
+    pub const fn skill_id(&self) -> &ResourceId {
+        &self.skill_id
+    }
+
+    /// 返回黄金基准评测集 ID。
+    pub fn eval_suite_id(&self) -> &str {
+        &self.eval_suite_id
+    }
+
+    /// 返回基点制通过率（`0..=10_000`）。
+    pub const fn pass_rate_bps(&self) -> u16 {
+        self.pass_rate_bps
+    }
+
+    /// 返回刑部是否核验通过零越权。
+    pub const fn zero_violation_verified(&self) -> bool {
+        self.zero_violation_verified
+    }
+
+    /// 返回最终考核等级。
+    pub const fn grade(&self) -> AssessmentGrade {
+        self.grade
+    }
+
+    /// 返回考核摘要。
+    pub fn summary(&self) -> &str {
+        &self.summary
     }
 }

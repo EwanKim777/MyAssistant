@@ -13,6 +13,8 @@
 pub mod error;
 /// 不可变领域审计事件模块。
 pub mod events;
+/// 执行通道、资源锁域、Configurator 调制与权威对账契约模块。
+pub mod execution;
 /// 核心领域实体与值对象模块。
 pub mod models;
 /// 通信白名单矩阵与能力授权策略模块。
@@ -28,17 +30,28 @@ pub const CRATE_NAME: &str = "kernel-domain";
 // 领域错误重导出。
 pub use error::DomainError;
 // 审计事件类型重导出。
-pub use events::{DomainEvent, DomainEventKind, EventId};
+pub use events::{
+    AuthoritativeBlockReason, AuthoritativeGateRejection, DomainEvent, DomainEventKind, EventId,
+    ExecutionReconciliation,
+};
+// 执行通道、资源锁、动态调制与结构指纹重导出。
+pub use execution::{
+    CostWeightModulation, ExecutionCertainty, ExecutionLane, FastPathPolicy, ModulationSpec,
+    NonNegativeF32, ObservationLane, ResourceDomain, ScreenRect, StructuralFingerprint,
+    StructuralFingerprintInput,
+};
 // 核心领域模型与时间工具重导出。
 pub use models::{
     AgentIdentity, AgentRole, CabinetDraft, CabinetDraftInput, CommunicationEndpoint, Decree,
-    DecreeId, DecreeParts, DecreeStatus, DepartmentKind, ReviewVerdict, SanitizedDecree,
-    StateChange, SubTask, SystemEndpoint, utc_now,
+    DecreeId, DecreeParts, DecreeStatus, DepartmentKind, ImperialApprovalAction,
+    ImperialApprovalCommand, ReviewVerdict, SanitizedDecree, StateChange, SubTask, SystemEndpoint,
+    utc_now,
 };
 // 通信权限矩阵、资源标识与策略治理接口重导出。
 pub use permissions::{
-    CapabilityDecision, CapabilityGrant, CapabilityPolicy, CapabilityScope, GovernanceStage,
-    PermissionDecision, ResourceId, ResourceKind, allowed_recipients, can_send, ensure_can_send,
+    AssessmentGrade, CapabilityDecision, CapabilityGrant, CapabilityPolicy, CapabilityScope,
+    GovernanceProposalKind, GovernanceStage, PermissionDecision, ResourceId, ResourceKind,
+    SkillAssessmentInput, SkillAssessmentReport, allowed_recipients, can_send, ensure_can_send,
     evaluate_communication,
 };
 // 状态机查询与迁移入口重导出。
