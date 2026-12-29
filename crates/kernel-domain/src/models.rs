@@ -1,15 +1,26 @@
 //! 核心领域模型与值对象模块。
 //!
-//! 本模块承接整个系统的纯领域数据结构，核心设计原则如下：
-//! 1. **角色与基础设施强隔离**：将 `AgentRole`（真正可持有身份与触发状态迁移的智能体）
-//!    与 `SystemEndpoint`（如任务队列 `TaskQueue`）在类型系统层面彻底分离，仅在通信矩阵中
-//!    通过 `CommunicationEndpoint` 联合枚举统一表示。
-//! 2. **私有字段 + 智能构造 + 反序列化防绕过**：所有核心实体（`AgentIdentity`、`SanitizedDecree`、
-//!    `Decree`、`SubTask`、`CabinetDraft`、`StateChange`）均隐藏内部字段并强制经由构造函数校验，
-//!    同时通过 `#[serde(try_from = "...Raw")]` 与 `#[serde(deny_unknown_fields)]` 防止外部
-//!    JSON 反序列化绕过空白裁剪、路径去重、时间单调性或 DAG 合法性约束。
-//! 3. **状态变更受控封装**：`Decree::with_transitioned_status` 仅对 crate 内（`pub(crate)`）可见，
-//!    强迫所有状态跃迁必须经由 `state_machine` 校验并伴随生成 `StateChange` 与 `DomainEvent`。
+//! # 模块详细描述
+//! 本模块承接整个系统的纯领域实体与核心值对象，核心架构约束如下：
+//! 1. **角色与基础设施编译期强隔离**：将 [`AgentRole`]（11 个真正可持有身份与充当状态迁移责任主体 `actor` 的智能体）
+//!    与 [`SystemEndpoint`]（如持久化任务队列 `TaskQueue`）在类型系统层面彻底分离，仅在通信白名单判定时
+//!    通过无标签联合枚举 [`CommunicationEndpoint`] 统一建模；
+//! 2. **私有字段 + 智能构造函数 + 反序列化防绕过**：所有核心实体（[`AgentIdentity`]、[`SanitizedDecree`]、
+//!    [`Decree`]、[`SubTask`]、[`CabinetDraft`]、[`StateChange`]、[`ImperialApprovalCommand`]）与动作枚举
+//!    （[`ImperialApprovalAction`]）均隐藏内部字段或通过影子结构 `#[serde(try_from = "...Raw")]` +
+//!    `#[serde(deny_unknown_fields)]` 路由至校验函数，根除外部 JSON 绕过空白裁剪、路径去重、时间单调性或 DAG 无环约束的可能；
+//! 3. **状态变更受控封装**：`Decree::with_transitioned_status` 严格限制为 `pub(crate)`，
+//!    强迫全系统一切状态跃迁必须穿过 [`crate::state_machine::transition_decree_at`] 并原子伴生 [`StateChange`] 与 [`crate::events::DomainEvent`]。
+//!
+//! # 调用与依赖关系
+//! - **引用了什么**：标准库（`BTreeMap`、`HashMap`、`VecDeque`、`fmt`、`PathBuf`）、`chrono::{DateTime, Utc}`、
+//!   `serde::{Deserialize, Serialize}`、`uuid::Uuid`，以及本 Crate 内部 [`crate::error::DomainError`]、
+//!   [`crate::execution::{ModulationSpec, StructuralFingerprint}`]、[`crate::permissions::{PermissionDecision, evaluate_communication}`]、
+//!   [`crate::validation::{dedupe_paths, normalize_optional_text, normalize_required_text, normalize_string_mapping}`]。
+//! - **被什么引用**：
+//!   - 本 Crate 内部：[`crate::error`]、[`crate::permissions`]、[`crate::state_machine`]、[`crate::events`]；
+//!   - 集成测试：`tests/domain_contracts.rs`、`tests/exhaustive_invariants.rs`、`tests/architecture_alignment.rs`；
+//!   - 下游 Crate：Layer 1–4 全部模块（`kernel-jepa`、`kernel-llm`、`kernel-runtime`、`kernel-harness`、`kernel-agents`、`kernel-gateway`）。
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
@@ -26,36 +37,53 @@ use crate::validation::{
     dedupe_paths, normalize_optional_text, normalize_required_text, normalize_string_mapping,
 };
 
-/// 返回带 UTC 时区的当前时间戳。
+/// 返回带 UTC 时区的当前系统墙上时钟时间戳。
 ///
-/// 领域层统一使用 `DateTime<Utc>`，避免多模块持久化与日志追踪时出现本地时区歧义。
+/// # 详细描述
+/// 领域层统一使用 `DateTime<Utc>`（RFC 3339 / ISO 8601 `Z` 时区），消除跨时区机器持久化与日志比对歧义。
+///
+/// # 参数
+/// - 无。
+///
+/// # 返回值
+/// - `DateTime<Utc>`：当前 UTC 时间点（永不失败）。
+///
+/// # 调用与依赖关系
+/// - **引用了什么**：`chrono::Utc::now`。
+/// - **被什么引用**：[`Decree::from_sanitized`]、`TryFrom<DecreeRaw>`、`TryFrom<StateChangeRaw>`、
+///   `TryFrom<ImperialApprovalCommandRaw>`、[`crate::state_machine::transition_decree`]、[`crate::events::DomainEvent::now`]。
 pub fn utc_now() -> DateTime<Utc> {
     Utc::now()
 }
 
 /// 明代内阁制架构下的六部执行部门枚举。
 ///
-/// 在通信权限矩阵和状态机流转中，六部共享同一套“部门”级规则（且彼此禁止横向直连）；
-/// 在 `CapabilityPolicy` 工具/技能授权与内阁子任务派发中，则精确区分到具体部门。
+/// # 详细描述
+/// 在通信白名单矩阵与 9 态状态机中，六部共享“部门级”拓扑约束（仅向内阁与早朝官汇报，严禁跨部横向私联）；
+/// 在 [`crate::permissions::CapabilityPolicy`] 工具/技能授权、内阁 [`SubTask`] 分派与吏部技能考评中则精确区分到具体部门。
+///
+/// # 调用与依赖关系
+/// - **被什么引用**：[`AgentRole::Department`]、[`SubTask`]、[`crate::permissions::GovernanceStage::required_actor`]、
+///   [`crate::permissions::SkillAssessmentReport`]、[`crate::state_machine::allowed_transition_actors`]。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DepartmentKind {
-    /// 工部：工程脚手架、基础设施搭建与配置落地。
+    /// 工部：工程脚手架、基础设施搭建与运行时策略部署落地。
     Works,
-    /// 兵部：核心业务逻辑研发、代码修改与单元测试。
+    /// 兵部：核心业务逻辑研发、自动化桌面/浏览器控制与单元测试。
     Military,
-    /// 礼部：文档规范、ADR 编写与知识归档。
+    /// 礼部：技术文档、ADR 规范编写与长期知识归档。
     Rites,
-    /// 户部：Token 成本计量、配额统计与资源预算报表。
+    /// 户部：Token 成本计量、双计费账本统计与资源配额报表。
     Revenue,
-    /// 刑部：安全审计、高危命令护栏检查与合规校验。
+    /// 刑部：安全合规审计、高危命令/外设护栏审查与独立完工核验。
     Justice,
-    /// 吏部：工具/技能 Capability 权限策略治理与角色能力管理。
+    /// 吏部：工具/技能 `CapabilityPolicy` 治理、技能培训修订与黄金基准考核。
     Personnel,
 }
 
 impl DepartmentKind {
-    /// 全部六个执行部门的穷举列表（用于全空间测试与权限矩阵展开）。
+    /// 全部 6 个执行部门的穷举常量数组（供全空间穷举测试与权限/状态机规则展开使用）。
     pub const ALL: [Self; 6] = [
         Self::Works,
         Self::Military,
@@ -65,7 +93,7 @@ impl DepartmentKind {
         Self::Personnel,
     ];
 
-    /// 返回部门的规范 `snake_case` 标识字符串。
+    /// 返回部门的规范 `snake_case` 标识字符串（如 `"works"`、`"military"`）。
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Works => "works",
@@ -84,33 +112,40 @@ impl fmt::Display for DepartmentKind {
     }
 }
 
-/// 系统中真正的智能体角色枚举。
+/// 系统中真正的智能体角色枚举（唯一合法的身份持有者与状态迁移责任主体 `actor`）。
 ///
-/// 只有此枚举成员才可以构造成 `AgentIdentity` 并作为 `StateChange` 的责任主体（`actor`）；
-/// 像 `TaskQueue` 这类基础设施端点被有意排除在本枚举之外，防止语义污染。
+/// # 详细描述
+/// 只有此枚举成员才可以构造成 [`AgentIdentity`]、记录进 [`StateChange::actor`] 或作为 [`crate::events::DomainEvent::actor`]；
+/// 诸如 `TaskQueue` 等系统基础设施端点被严格隔离在 [`SystemEndpoint`] 中，从编译期防止基础设施冒充审批或执行责任人。
 ///
-/// > **序列化格式备忘（参见决策 `D-08`）**：
-/// > `Department(kind)` 采用 Serde 默认外部标签格式，JSON 序列化为 `{"department":"works"}`，
-/// > 而 [`AgentRole::as_str`] 与 `Display` 输出为 `"department:works"`，后续跨边界对接需注意区分。
+/// # 序列化契约（参见架构决策 `D-08`）
+/// - 独立角色序列化为小写字符串：`"emperor"`、`"crown_prince"`、`"consort"`、`"cabinet"`、`"herald"`；
+/// - 六部变体 `Department(kind)` 采用 Serde 默认外部标签对象格式：`{"department":"works"}`；
+/// - [`AgentRole::as_str`] 与 `Display` 则输出紧凑单字符串格式 `"department:works"`（专供日志与 SQLite 文本索引列）。
+///
+/// # 调用与依赖关系
+/// - **引用了什么**：[`DepartmentKind`]。
+/// - **被什么引用**：[`CommunicationEndpoint`]、[`AgentIdentity`]、[`StateChange`]、
+///   [`crate::permissions`]、[`crate::state_machine`]、[`crate::events::DomainEvent`] 及下游全部业务 Crate。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentRole {
-    /// 皇帝（人类决策者）：发起旨意、执行批红（批准/驳回）以及唯一拥有非终态取消权的角色。
+    /// 皇帝（人类最高决策者）：发起旨意、执行批红（批准/驳回/亲裁）以及唯一拥有非终态取消权的角色。
     Emperor,
-    /// 太子（前殿入口分拣）：负责意图初判、闲聊分流、提示词清洗与生成 `SanitizedDecree`。
+    /// 太子（前殿入口分拣）：负责意图初判、闲聊分流、提示词清洗与生成 [`SanitizedDecree`]。
     CrownPrince,
-    /// 妃子（直连闲聊角色）：仅与皇帝对话，无文件/工具权限，不参与奏章流转。
+    /// 妃子（直连闲聊角色）：仅与皇帝对话，物理隔离一切文件/终端/桌面工具，不参与奏章流转。
     Consort,
-    /// 内阁首辅（票拟中枢）：负责分析旨意、拆解子任务 DAG、内部自审与汇总重拟。
+    /// 内阁首辅（票拟与 Configurator 中枢）：负责分析旨意、内部自审、拆解无环 [`SubTask`] DAG 并下发 [`ModulationSpec`]。
     Cabinet,
-    /// 六部执行部门（按 [`DepartmentKind`] 细分具体职责）。
+    /// 六部执行部门（按 [`DepartmentKind`] 细分 6 个具体职能部门）。
     Department(DepartmentKind),
-    /// 早朝官（确定性播报员）：0 LLM 调用，负责汇聚运行事件生成最终奏报并完成收口。
+    /// 早朝官（0-LLM 确定性播报员）：汇聚领域事件流生成进度简报与结项奏报，完成 `Reporting -> Completed` 收口。
     Herald,
 }
 
 impl AgentRole {
-    /// 涵盖全部独立角色与六个具体部门的 11 个具体角色穷举列表。
+    /// 涵盖 5 个独立角色与 6 个具体部门共 11 个具体角色的穷举常量数组。
     pub const ALL: [Self; 11] = [
         Self::Emperor,
         Self::CrownPrince,
@@ -130,7 +165,7 @@ impl AgentRole {
         matches!(self, Self::Department(_))
     }
 
-    /// 若当前角色属于六部则返回对应的 [`DepartmentKind`]，否则返回 `None`。
+    /// 若当前角色属于六部则返回对应的 `Some(DepartmentKind)`，否则返回 `None`。
     pub const fn department_kind(self) -> Option<DepartmentKind> {
         match self {
             Self::Department(kind) => Some(kind),
@@ -138,7 +173,7 @@ impl AgentRole {
         }
     }
 
-    /// 返回粗粒度角色分类名（所有六部统一返回 `"department"`，兼容旧版阶段 02/03 分类口径）。
+    /// 返回粗粒度角色分类名（所有六部统一返回 `"department"`，兼容旧版 Python 阶段 02/03 分类口径）。
     pub const fn category_str(self) -> &'static str {
         match self {
             Self::Emperor => "emperor",
@@ -150,7 +185,7 @@ impl AgentRole {
         }
     }
 
-    /// 返回区分具体六部（形如 `"department:works"`）的规范字符串标识。
+    /// 返回区分具体六部（形如 `"department:works"`）的紧凑规范字符串标识。
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Emperor => "emperor",
@@ -176,7 +211,14 @@ impl fmt::Display for AgentRole {
 
 /// 通信矩阵中允许出现的非智能体系统基础设施端点。
 ///
-/// 这些端点只作为通信目标或基础设施节点存在，不可充当状态迁移 `actor`。
+/// # 详细描述
+/// 这些端点仅作为受控消息投递目标存在于通信矩阵中，不可构造 [`AgentIdentity`] 或充当状态迁移 `actor`。
+///
+/// # 序列化契约
+/// - 统一序列化为 `"task_queue"`；反序列化同时兼容历史 Python 阶段 02 别名 `"arq"`。
+///
+/// # 调用与依赖关系
+/// - **被什么引用**：[`CommunicationEndpoint::System`]、[`crate::permissions::allowed_recipients`]。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum SystemEndpoint {
     /// 持久化异步任务队列（序列化为 `"task_queue"`，反序列化同时兼容历史 `"arq"` 别名）。
@@ -185,10 +227,10 @@ pub enum SystemEndpoint {
 }
 
 impl SystemEndpoint {
-    /// 全部系统基础设施端点的穷举列表。
+    /// 全部系统基础设施端点的穷举常量数组。
     pub const ALL: [Self; 1] = [Self::TaskQueue];
 
-    /// 返回基础设施端点的规范字符串标识。
+    /// 返回基础设施端点的规范字符串标识（`"task_queue"`）。
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::TaskQueue => "task_queue",
@@ -202,9 +244,17 @@ impl fmt::Display for SystemEndpoint {
     }
 }
 
-/// 统一的通信端点枚举，涵盖所有 [`AgentRole`] 与 [`SystemEndpoint`]。
+/// 统一的通信端点枚举，涵盖全部 11 个 [`AgentRole`] 与 1 个 [`SystemEndpoint`]。
 ///
-/// 使用 `#[serde(untagged)]` 直接匹配内层枚举的序列化表示，保持 JSON 契约简洁兼容。
+/// # 详细描述
+/// 使用 `#[serde(untagged)]` 直接透传内层枚举的无交集 JSON 表示（角色字符串/`{"department":...}` vs `"task_queue"`/`"arq"`），
+/// 使通信审计日志保持扁平简洁。
+///
+/// # 调用与依赖关系
+/// - **引用了什么**：[`AgentRole`]、[`SystemEndpoint`]。
+/// - **被什么引用**：[`AgentIdentity::can_send_to`]、[`AgentIdentity::require_can_send_to`]、
+///   [`crate::permissions::{PermissionDecision, allowed_recipients, evaluate_communication, can_send, ensure_can_send}`]、
+///   `tests/exhaustive_invariants.rs`（`12 × 12 = 144` 全空间通信对穷举校验）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum CommunicationEndpoint {
@@ -336,7 +386,20 @@ impl TryFrom<AgentIdentityRaw> for AgentIdentity {
 }
 
 impl AgentIdentity {
-    /// 构造并校验 `AgentIdentity`：自动裁剪 `name` 首尾空白并拒绝空白名称。
+    /// 构造并校验 [`AgentIdentity`]：自动裁剪 `name` 首尾空白并拒绝空名称。
+    ///
+    /// # 参数
+    /// - `role`：智能体所属法定角色 [`AgentRole`]。
+    /// - `name`：人类可读展示名称（裁剪后必须非空）。
+    /// - `workspace`：可选的绑定沙箱工作区根目录 `Option<PathBuf>`（妃子与早朝官等无工具角色可传 `None`）。
+    ///
+    /// # 返回值
+    /// - `Ok(AgentIdentity)`：合法的智能体身份实例。
+    /// - `Err(DomainError::BlankField { field: "name" })`：当 `name` 为空或仅含空白字符时返回。
+    ///
+    /// # 调用与依赖关系
+    /// - **引用了什么**：[`normalize_required_text`]。
+    /// - **被什么引用**：`TryFrom<AgentIdentityRaw>`、`tests/domain_contracts.rs`、下游 `kernel-agents` `RoleProfile` 初始化。
     pub fn new(
         role: AgentRole,
         name: impl AsRef<str>,
@@ -355,22 +418,43 @@ impl AgentIdentity {
         self.role
     }
 
-    /// 返回规范化后的智能体展示名称。
+    /// 返回规范化后的智能体展示名称切片。
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// 返回绑定的沙箱工作区路径（如有）。
+    /// 返回绑定的沙箱工作区路径只读引用（如有）。
     pub fn workspace(&self) -> Option<&PathBuf> {
         self.workspace.as_ref()
     }
 
-    /// 判断当前智能体是否有权向指定接收端点发送消息。
+    /// 判断当前智能体是否有权向指定接收端点 `recipient` 发送消息（布尔便捷接口）。
+    ///
+    /// # 参数
+    /// - `recipient`：任意可转换为 [`CommunicationEndpoint`] 的目标（[`AgentRole`]、[`SystemEndpoint`] 或 [`CommunicationEndpoint`]）。
+    ///
+    /// # 返回值
+    /// - `true`：白名单矩阵允许通信；`false`：自发自收或越权。
+    ///
+    /// # 调用与依赖关系
+    /// - **引用了什么**：[`evaluate_communication`]。
+    /// - **被什么引用**：`tests/domain_contracts.rs`、下游 `kernel-agents` / `kernel-harness`。
     pub fn can_send_to(&self, recipient: impl Into<CommunicationEndpoint>) -> bool {
         evaluate_communication(self.role.into(), recipient.into()).allowed
     }
 
-    /// 强制校验通信权限；若不被允许则返回 [`DomainError::PermissionDenied`]。
+    /// 强制校验当前智能体向 `recipient` 发送消息的权限；越权时返回 [`DomainError::PermissionDenied`]。
+    ///
+    /// # 参数
+    /// - `recipient`：任意可转换为 [`CommunicationEndpoint`] 的接收目标。
+    ///
+    /// # 返回值
+    /// - `Ok(PermissionDecision)`：通信获准，返回审计记录。
+    /// - `Err(DomainError::PermissionDenied(decision))`：通信被白名单矩阵拦截。
+    ///
+    /// # 调用与依赖关系
+    /// - **引用了什么**：[`evaluate_communication`]、[`DomainError::PermissionDenied`]。
+    /// - **被什么引用**：`tests/domain_contracts.rs`、下游 `kernel-harness::PolicyGate`。
     pub fn require_can_send_to(
         &self,
         recipient: impl Into<CommunicationEndpoint>,
@@ -494,11 +578,24 @@ impl TryFrom<SanitizedDecreeRaw> for SanitizedDecree {
 }
 
 impl SanitizedDecree {
-    /// 构造经过完整校验与归一化的 [`SanitizedDecree`]。
+    /// 构造经过完整校验与幂等归一化的 [`SanitizedDecree`]。
     ///
-    /// - 必填文本（`raw_message`、`title`、`note`、`cleaned_text`）自动裁剪并拒绝纯空白；
-    /// - `extracted_paths` 执行裁剪、去空与保序去重；
-    /// - `extracted_metadata` 裁剪键值并丢弃空条目。
+    /// # 参数
+    /// - `raw_message`：用户输入的原始消息文本（裁剪后非空）。
+    /// - `title`：提炼出的短标题（裁剪后非空）。
+    /// - `note`：整理后的自然语言任务说明（裁剪后非空）。
+    /// - `cleaned_text`：剥离标签/噪音后的核心指令正文（裁剪后非空）。
+    /// - `extracted_paths`：提取出的相关文件/目录路径序列（自动裁剪、去空并按首次出现保序去重）。
+    /// - `extracted_metadata`：提取出的附加元数据键值字典（自动裁剪键值并丢弃任一侧为空的条目）。
+    ///
+    /// # 返回值
+    /// - `Ok(SanitizedDecree)`：满足全部非空与归一化不变式的清洗结果对象。
+    /// - `Err(DomainError::BlankField)`：`raw_message`、`title`、`note`、`cleaned_text` 中任一字段裁剪后为空时返回。
+    ///
+    /// # 调用与依赖关系
+    /// - **引用了什么**：[`normalize_required_text`]、[`dedupe_paths`]、[`normalize_string_mapping`]。
+    /// - **被什么引用**：`TryFrom<SanitizedDecreeRaw>`、`tests/domain_contracts.rs`、`tests/exhaustive_invariants.rs`、
+    ///   下游 `kernel-agents::CrownPrinceAgent`（太子清洗输出）。
     pub fn new(
         raw_message: impl AsRef<str>,
         title: impl AsRef<str>,
@@ -635,8 +732,21 @@ impl TryFrom<DecreeRaw> for Decree {
 impl Decree {
     /// 直接从已通过校验的 [`SanitizedDecree`] 构造新旨意实体。
     ///
-    /// 自动生成 32 位 UUID v4 并将 `created_at` 与 `updated_at` 对齐为同一 UTC 时间点；
-    /// `status` 传 `None` 时默认进入 [`DecreeStatus::Received`]。
+    /// # 详细描述
+    /// 自动生成全新 32 位小写无横线 UUID v4 [`DecreeId`]，并将 `created_at` 与 `updated_at`
+    /// 原子对齐至同一 UTC 时刻，天然满足 `updated_at >= created_at` 构造不变式。
+    ///
+    /// # 参数
+    /// - `sanitized`：太子前殿已校验完毕的 [`SanitizedDecree`] 只读引用。
+    /// - `status`：可选初始状态 `Option<DecreeStatus>`（传 `None` 时默认设为 [`DecreeStatus::Received`]）。
+    ///
+    /// # 返回值
+    /// - [`Decree`]：可立即入队进入朝廷流转的新旨意实体（永不失败）。
+    ///
+    /// # 调用与依赖关系
+    /// - **引用了什么**：[`utc_now`]、[`DecreeId::new_v4`]。
+    /// - **被什么引用**：`tests/domain_contracts.rs`、`tests/exhaustive_invariants.rs`、
+    ///   下游 `kernel-gateway` / `kernel-harness` 接旨入队入口。
     pub fn from_sanitized(sanitized: &SanitizedDecree, status: Option<DecreeStatus>) -> Self {
         let timestamp = utc_now();
         Self {
@@ -652,7 +762,19 @@ impl Decree {
         }
     }
 
-    /// 从显式字段包 [`DecreeParts`] 构造 [`Decree`]，并强制校验全部领域不变式。
+    /// 从显式字段包 [`DecreeParts`] 构造 [`Decree`]（用于存储层反持久化与 JSON 反序列化），强制校验全部领域不变式。
+    ///
+    /// # 参数
+    /// - `parts`：包含完整字段与起止时间戳的 [`DecreeParts`]（按值消费）。
+    ///
+    /// # 返回值
+    /// - `Ok(Decree)`：时间顺序合法且文本/路径/元数据均已归一化的旨意实体。
+    /// - `Err(DomainError::InvalidTimestampOrder)`：当 `parts.updated_at < parts.created_at` 时返回。
+    /// - `Err(DomainError::BlankField)`：当 `raw_message`、`title` 或 `note` 裁剪后为空串时返回。
+    ///
+    /// # 调用与依赖关系
+    /// - **引用了什么**：[`DomainError::InvalidTimestampOrder`]、[`normalize_required_text`]、[`dedupe_paths`]、[`normalize_string_mapping`]。
+    /// - **被什么引用**：`TryFrom<DecreeRaw>`、`tests/domain_contracts.rs`、下游 `kernel-runtime` SQLite / 检查点加载器。
     pub fn from_parts(parts: DecreeParts) -> Result<Self, DomainError> {
         if parts.updated_at < parts.created_at {
             return Err(DomainError::InvalidTimestampOrder {
@@ -800,10 +922,28 @@ impl TryFrom<SubTaskRaw> for SubTask {
 }
 
 impl SubTask {
-    /// 构造并校验单条子任务（默认挂载最保守的 [`ModulationSpec::default`]）。
+    /// 构造并校验单条子任务节点（默认挂载最保守的 [`ModulationSpec::default`]）。
     ///
-    /// 对 `depends_on` 与 `estimated_files` 均执行裁剪、去空和保序去重，
-    /// 其中 `depends_on` 去重同时保证后续 `validate_subtask_dag` 的入度计数精确无重边。
+    /// # 详细描述
+    /// 对 `subtask_id`、`title`、`description` 执行裁剪拒空；对 `depends_on` 与 `estimated_files`
+    /// 均调用 [`dedupe_paths`] 执行裁剪、去空与保序去重（其中 `depends_on` 去重确保 DAG 无重边，保障拓扑排序入度精确）。
+    ///
+    /// # 参数
+    /// - `subtask_id`：票拟内唯一的子任务标识字符串。
+    /// - `title`：子任务简短标题。
+    /// - `description`：交付给承接部门的详细执行说明。
+    /// - `department`：承接该子任务的六部部门 [`DepartmentKind`]。
+    /// - `depends_on`：前置依赖子任务 `subtask_id` 列表。
+    /// - `estimated_files`：预估读取或修改的目标文件路径列表。
+    ///
+    /// # 返回值
+    /// - `Ok(SubTask)`：合法的子任务节点。
+    /// - `Err(DomainError::BlankField)`：`subtask_id`、`title`、`description` 任一为空白时返回。
+    ///
+    /// # 调用与依赖关系
+    /// - **引用了什么**：[`normalize_required_text`]、[`dedupe_paths`]、[`ModulationSpec::default`]。
+    /// - **被什么引用**：`TryFrom<SubTaskRaw>`、`tests/domain_contracts.rs`、`tests/architecture_alignment.rs`、
+    ///   下游 `kernel-agents::CabinetAgent`。
     pub fn new(
         subtask_id: impl AsRef<str>,
         title: impl AsRef<str>,
@@ -940,10 +1080,22 @@ impl TryFrom<CabinetDraftRaw> for CabinetDraft {
 }
 
 impl CabinetDraft {
-    /// 构造并校验 [`CabinetDraft`]。
+    /// 构造并校验内阁票拟方案 [`CabinetDraft`]（含无环子任务 DAG 拓扑验证）。
     ///
-    /// - 当 `verdict == ReviewVerdict::Approved` 时，要求 `subtasks` 至少包含一条子任务；
-    /// - 无论何种结论，均调用 `validate_subtask_dag` 拦截重复 ID、自依赖、未知依赖与依赖环。
+    /// # 参数
+    /// - `input`：票拟输入字段包 [`CabinetDraftInput`]（按值消费）。
+    ///
+    /// # 返回值
+    /// - `Ok(CabinetDraft)`：通过非空校验与子任务有向无环图（DAG）验证的不可变票拟方案。
+    /// - `Err(DomainError::EmptyDraftSubtasks)`：当 `input.verdict == ReviewVerdict::Approved` 但 `subtasks` 为空时返回。
+    /// - `Err(DomainError::DuplicateSubtaskId | SelfDependentSubtask | UnknownSubtaskDependency | CyclicSubtaskDependencies)`：
+    ///   当 `subtasks` 违反 DAG 结构不变量时返回。
+    /// - `Err(DomainError::BlankField)`：当 `title`、`analysis`、`risk_assessment`、`self_review_notes` 任一为空白时返回。
+    ///
+    /// # 调用与依赖关系
+    /// - **引用了什么**：私有函数 `validate_subtask_dag`、[`normalize_required_text`]、[`dedupe_paths`]。
+    /// - **被什么引用**：`TryFrom<CabinetDraftRaw>`、`tests/domain_contracts.rs`、
+    ///   下游 `kernel-agents::CabinetAgent` 与 `kernel-harness` DAG 调度器。
     pub fn new(input: CabinetDraftInput) -> Result<Self, DomainError> {
         if input.verdict == ReviewVerdict::Approved && input.subtasks.is_empty() {
             return Err(DomainError::EmptyDraftSubtasks);
@@ -1058,7 +1210,24 @@ impl TryFrom<StateChangeRaw> for StateChange {
 }
 
 impl StateChange {
-    /// 构造并校验 [`StateChange`]：禁止原地状态变更，并对存在的 `reason` 执行裁剪与拒空。
+    /// 构造并校验状态迁移记录 [`StateChange`]：禁止原地迁移，并对可选 `reason` 执行裁剪与拒空。
+    ///
+    /// # 参数
+    /// - `decree_id`：所属旨意唯一标识 [`DecreeId`]。
+    /// - `from_status`：迁移前的源状态 [`DecreeStatus`]。
+    /// - `to_status`：迁移后的目标状态 [`DecreeStatus`]（必须与 `from_status` 不同）。
+    /// - `actor`：触发迁移的法定智能体角色 [`AgentRole`]。
+    /// - `reason`：可选说明文本 `Option<&str>`（`Some("   ")` 纯空白将被拒绝）。
+    /// - `changed_at`：状态迁移发生的 UTC 时间戳 `DateTime<Utc>`。
+    ///
+    /// # 返回值
+    /// - `Ok(StateChange)`：合法的不可变状态变更记录。
+    /// - `Err(DomainError::NoopStateChange)`：当 `from_status == to_status` 时返回。
+    /// - `Err(DomainError::BlankField { field: "reason" })`：当 `reason` 为纯空白串时返回。
+    ///
+    /// # 调用与依赖关系
+    /// - **引用了什么**：[`DomainError::NoopStateChange`]、[`normalize_optional_text`]。
+    /// - **被什么引用**：`TryFrom<StateChangeRaw>`、[`crate::state_machine::transition_decree_at`]、`tests/domain_contracts.rs`。
     pub fn new(
         decree_id: DecreeId,
         from_status: DecreeStatus,
@@ -1117,11 +1286,29 @@ impl StateChange {
 
 /// 校验内阁票拟中的子任务列表是否构成严格合法的有向无环图（DAG）。
 ///
-/// 采用两遍扫描建图 + 非递归 Kahn 拓扑排序算法（时间复杂度 O(V + E)，无递归栈溢出风险）：
-/// 1. 索引唯一性检查：拒绝任何重复的 `subtask_id`；
-/// 2. 依赖边合法性检查：拒绝自依赖（自环）与引用不存在节点的悬空依赖；
-/// 3. 环路检测：依托 `SubTask::new` 已对 `depends_on` 去重的前提确保入度统计准确，
-///    若 Kahn 算法最终访问节点数少于总节点数，则判定存在依赖环。
+/// # 详细描述
+/// 采用两遍线性扫描建图 + 非递归 Kahn 拓扑排序算法（零递归调用，彻底消除深层依赖链栈溢出风险）：
+/// 1. **节点唯一性检查**：建立 `subtask_id -> 切片下标` 哈希表，拦截任何重复 `subtask_id`；
+/// 2. **有向边合法性检查**：遍历每条子任务的 `depends_on`，优先拦截自环（`dep_id == task.subtask_id()`）与引用未知节点的悬空边；
+/// 3. **Kahn 环路检测**：依托 [`SubTask::new`] 已通过 [`dedupe_paths`] 对 `depends_on` 去重的不变式，入度统计严格等于唯一前驱数；
+///    从全部入度为 `0` 的起点逐层剥离出边，若最终出队计数 `visited < subtasks.len()`，残余非零入度子图必含至少一个有向环。
+///
+/// # 参数
+/// - `subtasks`：待校验的子任务切片 `&[SubTask]`（空切片视作合法平凡 DAG，返回 `Ok(())`）。
+///
+/// # 返回值
+/// - `Ok(())`：所有节点 ID 唯一、所有依赖引用有效且有向图严格无环。
+/// - `Err(DomainError::DuplicateSubtaskId)`：存在重名 `subtask_id`。
+/// - `Err(DomainError::SelfDependentSubtask)`：某节点声明依赖自身。
+/// - `Err(DomainError::UnknownSubtaskDependency)`：某节点依赖了不在列表中的 `subtask_id`。
+/// - `Err(DomainError::CyclicSubtaskDependencies)`：存在长度 `>= 2` 的有向依赖环。
+///
+/// # 复杂度
+/// - 时间复杂度：`O(V + E)`；空间复杂度：`O(V + E)`（`V` 为子任务节点数，`E` 为有向依赖边总数）。
+///
+/// # 调用与依赖关系
+/// - **引用了什么**：[`SubTask::subtask_id`]、[`SubTask::depends_on`]、[`DomainError`]。
+/// - **被什么引用**：仅被 [`CabinetDraft::new`] 在构造与反序列化入口调用。
 fn validate_subtask_dag(subtasks: &[SubTask]) -> Result<(), DomainError> {
     // 第一遍扫描：建立 `subtask_id -> 切片下标` 映射，并拦截重复 ID。
     let mut index_by_id: HashMap<&str, usize> = HashMap::with_capacity(subtasks.len());
@@ -1212,7 +1399,8 @@ pub enum ImperialApprovalAction {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
 enum ImperialApprovalActionRaw {
-    Approve,
+    /// 使用空结构体变体确保 Serde 内部标签模式下严格执行 `deny_unknown_fields`。
+    Approve {},
     Reject {
         feedback: String,
     },
@@ -1230,7 +1418,7 @@ impl TryFrom<ImperialApprovalActionRaw> for ImperialApprovalAction {
 
     fn try_from(raw: ImperialApprovalActionRaw) -> Result<Self, Self::Error> {
         match raw {
-            ImperialApprovalActionRaw::Approve => Ok(Self::approve()),
+            ImperialApprovalActionRaw::Approve {} => Ok(Self::approve()),
             ImperialApprovalActionRaw::Reject { feedback } => Self::reject(feedback),
             ImperialApprovalActionRaw::DirectOverride { instruction } => {
                 Self::direct_override(instruction)
@@ -1304,7 +1492,20 @@ impl TryFrom<ImperialApprovalCommandRaw> for ImperialApprovalCommand {
 }
 
 impl ImperialApprovalCommand {
-    /// 构造皇帝批红命令实体。
+    /// 构造绑定可选桌面结构指纹的皇帝批红命令实体。
+    ///
+    /// # 参数
+    /// - `decree_id`：被审批旨意的唯一标识 [`DecreeId`]。
+    /// - `action`：皇帝作出的具体批红决策动作 [`ImperialApprovalAction`]。
+    /// - `expected_fingerprint`：若该批红涉及挂起中的高危桌面操作，传入挂起时刻采集的 [`StructuralFingerprint`]；纯政务/终端票拟传 `None`。
+    /// - `decided_at`：批红作出的 UTC 时间戳 `DateTime<Utc>`。
+    ///
+    /// # 返回值
+    /// - [`ImperialApprovalCommand`]：不可变批红命令实体。
+    ///
+    /// # 调用与依赖关系
+    /// - **被什么引用**：`TryFrom<ImperialApprovalCommandRaw>`、`tests/architecture_alignment.rs`、
+    ///   [`crate::events::DomainEventKind::ImperialApprovalRecorded`]、下游 `kernel-gateway` `/api/v1/decrees/{id}/approval`。
     pub const fn new(
         decree_id: DecreeId,
         action: ImperialApprovalAction,
@@ -1319,10 +1520,19 @@ impl ImperialApprovalCommand {
         }
     }
 
-    /// 校验恢复现场的桌面结构指纹是否仍与本次批红绑定的指纹一致。
+    /// 校验恢复现场的桌面结构指纹 `current` 是否仍与本次批红绑定的期望指纹一致（`TM-CUA-08`）。
     ///
-    /// 若批红绑定了 `expected_fingerprint`，而恢复现场缺失当前指纹或任意字段发生漂移，
-    /// 立即返回 [`DomainError::ApprovalTargetChanged`] 作废本次批红。
+    /// # 参数
+    /// - `&self`：当前批红命令实体。
+    /// - `current`：恢复执行前实时采集到的现场桌面结构指纹 `Option<&StructuralFingerprint>`。
+    ///
+    /// # 返回值
+    /// - `Ok(())`：当本批红未绑定桌面指纹（`expected_fingerprint == None`），或 `current` 存在且 9 个结构字段完全一致时返回。
+    /// - `Err(DomainError::ApprovalTargetChanged)`：当绑定了期望指纹但现场缺失指纹（`current == None`），或任一结构字段发生漂移时返回。
+    ///
+    /// # 调用与依赖关系
+    /// - **引用了什么**：[`StructuralFingerprint::verify_unchanged`]、[`StructuralFingerprint::root_id`]、[`DomainError::ApprovalTargetChanged`]。
+    /// - **被什么引用**：`tests/architecture_alignment.rs`、下游 `kernel-harness` 批红恢复门禁。
     pub fn verify_fingerprint(
         &self,
         current: Option<&StructuralFingerprint>,

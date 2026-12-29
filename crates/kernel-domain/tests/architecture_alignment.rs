@@ -553,4 +553,64 @@ fn execution_certainty_and_new_domain_events_roundtrip_strictly() {
         }
     });
     assert!(serde_json::from_value::<AuthoritativeGateRejection>(unknown_reason_field).is_err());
+
+    // Hardened internally-tagged unit variants & policy/decision objects must also reject unknown JSON fields.
+    assert!(
+        serde_json::from_value::<ImperialApprovalAction>(json!({
+            "decision": "approve",
+            "unexpected": true
+        }))
+        .is_err()
+    );
+    assert_eq!(
+        serde_json::from_str::<ImperialApprovalAction>(
+            &serde_json::to_string(&ImperialApprovalAction::approve()).unwrap()
+        )
+        .unwrap(),
+        ImperialApprovalAction::approve()
+    );
+
+    assert!(
+        serde_json::from_value::<FastPathPolicy>(json!({
+            "mode": "guided_only",
+            "tau_margin": 0.2
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<FastPathPolicy>(json!({
+            "mode": "force_system2",
+            "extra": 1
+        }))
+        .is_err()
+    );
+    assert_eq!(
+        serde_json::from_str::<FastPathPolicy>(
+            &serde_json::to_string(&FastPathPolicy::ForceSystem2).unwrap()
+        )
+        .unwrap(),
+        FastPathPolicy::ForceSystem2
+    );
+
+    assert!(
+        serde_json::from_value::<DomainEventKind>(json!({
+            "type": "decree_created",
+            "injected": 1
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<DomainEventKind>(json!({
+            "type": "cabinet_draft_recorded",
+            "injected": 1
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<CapabilityPolicy>(json!({
+            "grants": [],
+            "unknown_flag": true
+        }))
+        .is_err()
+    );
 }

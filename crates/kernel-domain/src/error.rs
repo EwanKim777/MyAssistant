@@ -1,9 +1,28 @@
 //! 领域层强类型错误模块。
 //!
-//! 本模块统一建模 `kernel-domain` 中全部可枚举的领域不变式违规与业务拒绝语义，
-//! 实现 `PartialEq`/`Eq` 以便于测试断言与状态机决策比对，并通过独立变体严格隔离
-//! “构造期时间倒置 vs 迁移期时间倒流”、“状态无边 vs 有边错角色”以及
-//! “通信矩阵越权 vs 策略治理越权”等不同审计语义。
+//! # 模块详细描述
+//! 本模块统一建模 `kernel-domain` 中全部 23 类可枚举的领域不变式违规与业务门禁拒绝语义。
+//! 设计要点：
+//! 1. **值语义可比对**：完整实现 `Clone + PartialEq + Eq`，无需借助脆弱的字符串子串匹配即可在单元测试、
+//!    穷举不变量验证和编排层分支判断中进行精确模式匹配；
+//! 2. **细粒度审计语义隔离**：严格区分“构造期时间倒置（[`DomainError::InvalidTimestampOrder`]） vs
+//!    迁移期时间倒流（[`DomainError::TimestampRegression`]）”、“状态图无边（[`DomainError::InvalidStatusTransition`]） vs
+//!    有边但角色越权（[`DomainError::UnauthorizedTransitionActor`]）”以及
+//!    “通信白名单越权（[`DomainError::PermissionDenied`]） vs 四阶能力治理越权（[`DomainError::UnauthorizedGovernanceActor`]） vs
+//!    工具/技能调用未授权（[`DomainError::CapabilityDenied`]）”，确保刑部审计与早朝官播报零语义混淆；
+//! 3. **Serde 反序列化错误穿透**：在所有 `#[serde(try_from = "...Raw")]` 的 `TryFrom::Error` 中充当标准错误载体，
+//!    保证非法 JSON 在反序列化入口即以精确的业务错误原因被拦截。
+//!
+//! # 调用与依赖关系
+//! - **引用了什么**：
+//!   - 外部库：`chrono::{DateTime, Utc}`（承载冲突时间戳上下文）、`thiserror::Error`（派生 `std::error::Error` 与 `Display`）；
+//!   - 本 Crate 内部：[`crate::execution::ExecutionCertainty`]、[`crate::models::{AgentRole, DecreeStatus}`]、
+//!     [`crate::permissions::{AssessmentGrade, CapabilityDecision, GovernanceStage, PermissionDecision}`]。
+//! - **被什么引用**：
+//!   - 本 Crate 内部：[`crate::validation`]、[`crate::models`]、[`crate::permissions`]、
+//!     [`crate::state_machine`]、[`crate::events`]、[`crate::execution`] 全部校验函数的 `Result<_, DomainError>` 错误类型；
+//!   - 下游 Crate：`kernel-harness`（`PolicyGate` 判定违规是退回 `SlowLLM` 重试、触发硬熔断还是作废旧批红）、
+//!     `kernel-runtime`（控制器与检查点反持久化校验）、`kernel-gateway`（将领域错误映射为规范 HTTP 400/403/409 响应）。
 
 use chrono::{DateTime, Utc};
 use thiserror::Error;
@@ -14,7 +33,17 @@ use crate::permissions::{
     AssessmentGrade, CapabilityDecision, GovernanceStage, PermissionDecision,
 };
 
-/// `kernel-domain` 的强类型领域错误枚举。
+/// `kernel-domain` 统一强类型领域错误枚举（共 23 个业务变体）。
+///
+/// # 详细描述
+/// 汇总文本校验、时间戳单调性、9 态奏章状态机、子任务 DAG 拓扑、通信矩阵、
+/// Fail-Closed 能力治理、Configurator 调制数值参数、桌面几何与批红结构指纹等全部领域拒绝原因。
+///
+/// # 调用与依赖关系
+/// - **引用了什么**：[`DateTime<Utc>`]、[`AgentRole`]、[`DecreeStatus`]、[`PermissionDecision`]、
+///   [`CapabilityDecision`]、[`GovernanceStage`]、[`AssessmentGrade`]、[`ExecutionCertainty`]。
+/// - **被什么引用**：全 Crate 所有返回 `Result<T, DomainError>` 的智能构造函数、状态迁移函数及 `TryFrom` 反序列化实现，
+///   并经 [`crate::DomainError`] 重导出供 Layer 1–4 所有下游模块匹配处理。
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum DomainError {
     /// 必填文本（或存在时的可选文本）在裁剪首尾空白后为空字符串。
