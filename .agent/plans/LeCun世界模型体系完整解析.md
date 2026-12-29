@@ -101,7 +101,7 @@ LeCun 团队用四年走过了四代防坍缩方案：
 
 ### 3.3 视角理论与跨模态大一统（2026 `PRH-JEPA` 的数学补完）
 
-早期 JEPA 只谈单模态自监督，没有严格回答“怎样设计正样本视角才对”以及“视觉 JEPA 和文本 JEPA 怎么拼成一个世界模型”。2026 年 Balestriero & LeCun 的《*Proving and Improving the Platonic Representation Hypothesis with JEPAs*》（[2610.39302v1.pdf](file:///home/jyh/MyAssistant/2610.39302v1.pdf)）补上了这块数学基石：
+早期 JEPA 只谈单模态自监督，没有严格回答“怎样设计正样本视角才对”以及“视觉 JEPA 和文本 JEPA 怎么拼成一个世界模型”。2026 年 Balestriero & LeCun 的《*Proving and Improving the Platonic Representation Hypothesis with JEPAs*》（[2610.39302v1.pdf](../../2610.39302v1.pdf)）补上了这块数学基石：
 
 1. **Good-View vs. Bad-View 的严格界定**：
    设任何观测 $x = g(w, \nu)$ 由客观世界状态 $w$ 与模态表面噪音 $\nu$ 共同生成。
@@ -190,13 +190,13 @@ flowchart TB
 
 ## 6. LeCun 六大模块与 `MyAssistant` 架构的一一映射对照
 
-回看 [MyAssistant 系统总体架构设计文档.md](file:///home/jyh/MyAssistant/.agent/plans/MyAssistant%20%E7%B3%BB%E7%BB%9F%E6%80%BB%E4%BD%93%E6%9E%B6%E6%9E%84%E8%AE%BE%E8%AE%A1%E6%96%87%E6%A1%A3.md)，我们实际上正是用**“工程上已成熟可控的混合方案”**把 LeCun 的六大模块落到了实处：
+回看 [MyAssistant 系统总体架构设计文档.md](./MyAssistant%20系统总体架构设计文档.md)，我们实际上正是用**“工程上已成熟可控的混合方案”**把 LeCun 的六大模块落到了实处：
 
 | LeCun 世界模型六大模块 | 在 `MyAssistant` 中的具体承载模块 | 工程取舍说明 |
 | --- | --- | --- |
-| **1. Configurator（配置器） + H-JEPA 高层** | `CourtOrchestrationLoop` + **内阁首辅 `Cabinet`（System 2 LLM）** + `RoleProfile` | 绕开尚未成熟的纯无监督 H-JEPA 高层，用内阁 LLM 拆解显式 `SubTask` DAG 并为六部下发阶段子目标 $z_{\text{goal}}$ 与预算配置 |
-| **2. Perception（感知模块）** | `kernel-jepa` 编码器（`PRH-JEPA: Good-View + SIGReg`）+ **单次正交旋转 $R$** | 将任务文本、结构化运行态与桌面截图（全局 $z_t^{\text{cls}}$ + 网格 $\tilde{Z}_t^{\text{patch}}$）投射进同一各向同性高斯坐标系 |
-| **3. World Model（世界模型）** | `kernel-jepa::LatentPredictor` + `Surprise` 检测器 | 潜空间推演候选动作后果 $\hat{z}_{t+1}$ 与不确定度，动作后对比真实 $z_{t+1}$ 实时发现停滞与意外弹窗 |
-| **4. Cost（`IC` 固有代价 + `TC` 评论家）** | **`IC`**：`kernel-domain` 权限矩阵 + `PolicyGate` + 刑部硬护栏 + 目标距离<br/>**`TC`**：`kernel-jepa` 可学习风险能量头 $R_\psi$ + 批红回标微调 | 严格遵守 LeCun 的硬隔离原则：安全红线与权限矩阵 100% 硬编码在 Rust `kernel-domain` 中，任何模型训练绝不可覆盖 |
-| **5. Memory（短期与联想记忆）** | SQLite 会话窗口 + `usearch / sqlite-vec` 潜空间轨迹库 + `RoleHarness` 确定性黑板 | 短期序列维持部分可观测状态，向量库提供历史经验检索，Rust 键值黑板补齐精确符号保真 |
-| **6. Actor（Mode 1 / Mode 2）+ 物理接地** | **Mode 1/2**：`kernel-jepa` Fast Commit / MPC 能量规划 + `Hybrid IDM` + `System 2 LLM`<br/>**物理执行**：`kernel-runtime` 零模型权威控制器 + 双通道局部精修接地层 | 慢路径成功轨迹与皇帝批红持续沉淀至 `jepa_trainer` 蒸馏内化为快路径（即“太子历练”），底层由 `state_id` 控制器兜底物理安全 |
+| **1. Configurator（配置器） + H-JEPA 高层** | `CourtOrchestrationLoop` + **内阁首辅 `Cabinet`（System 2 LLM）** + `RoleProfile` + `kernel_domain::ModulationSpec` | 绕开尚未成熟的纯无监督 H-JEPA 高层，由内阁 LLM 拆解无环 `SubTask` DAG 并下发 `ModulationSpec`（`allowed_lanes` 通道裁剪、`cost_weights` 代价权重、`fast_path_policy` 门控策略、`waypoint_notes` 可观测阶段画面路标句，经 `kernel-jepa` 编码为路标向量链 $[z_{w_1}, \dots, z_{\text{goal}}]$） |
+| **2. Perception（感知模块）** | `kernel-jepa` 编码器（`PRH-JEPA: Good-View + SIGReg`）+ **单次正交旋转 $R$** | 将任务文本、结构化运行态与桌面截图双流编码为宏观状态向量 $o_t^{\text{cls}}$ 与网格 $\tilde{Z}_t^{\text{patch}}$（`Patch-Grid` 当步即弃，仅宏观向量 $o_t^{\text{cls}}$ 获准进入历史记忆漏斗） |
+| **3. World Model（世界模型）** | `kernel-jepa` 多步滚动（线上 $H=3$ / 离线 $H=4$）+ 离散多分支（$M=4$）动力学 `Pred` + 多分支最小 `Surprise` 检测器 | 球面残差多分支预测应对“一因多果”，动作后按 $\min_m \|\hat{o}_{t+1}^{(m)} - o_{t+1}\|_2$ 检验异常；脑补草稿 $\hat{z}$ 当步即弃严禁入库，偏离全部合法分支时熔断升级 System 2 |
+| **4. Cost（`IC` 固有代价 + `TC` 评论家 + `E_mem`）** | **`IC`（纯 Rust 硬编码，绝不参与训练）**：`kernel-domain` 权限/能力红线 + `ModulationSpec.allowed_lanes` 裁剪 + 刑部护栏 + 停滞罚分<br/>**`TC`（可训练 ONNX 评论家）**：动力学步数距离头 $V_\omega$ / 指令达成头 $C_\omega$ + 风险能量头 $R_\psi$ + 皇帝批红回标微调<br/>**`E_mem`**：L3 近期踩坑排斥势阱（带时间衰减） | 严格物理隔离 `IC` 与 `TC`：安全红线与通道越界由纯 Rust 返回 $+\infty$ 一票否决，任何神经网络训练绝不可篡改或绕过 |
+| **5. Memory（四级漏斗式状态记忆 + 符号黑板）** | `L1`（$K$ 步无损滑窗）→ `L2`（GRU 滚动先验槽 $h_t$）→ `L3`（`usearch / sqlite-vec` 稀疏写入门控关键帧 + 时间衰减 + `resource_epoch`/`Scratchpad` 防伪回环）→ `L4`（结项合并任务向量）+ `kernel-harness` 确定性符号黑板 `Scratchpad` | 解决部分可观测断片与重复帧淹没问题，并由 `Scratchpad` 旁路直传精确 ID / 路径 / `text_payload`，弥补连续潜向量有损压缩短板 |
+| **6. Actor（Mode 1 / Mode 2）+ 物理接地** | **Mode 1 / Mode 2 / System 2**：`Mode 1` 直觉策略头（`ReactivePolicy`）+ `Mode 2` 滚动时域 MPC（脑内连推 $H$ 步、现实仅走第 1 步 $a_t^*$）+ `Hybrid IDM` + `System 2 LLM`（`<jepa_hints>` 引导慢路径）<br/>**物理执行**：`kernel-runtime` 零模型三通道权威控制器 + 双通道局部精修接地层 | 经 `System 2 → Mode 2 → Mode 1` 三级认知蒸馏内化（“太子历练”），底层由 `state_id` 新鲜度、活预检、`Held-Input Ledger` 与 `unknown` 禁重放兜底物理安全 |

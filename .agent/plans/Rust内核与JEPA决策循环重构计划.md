@@ -53,6 +53,7 @@ flowchart BT
     L4 --> RT
     L4 --> L2
     L4 --> L3
+    L4 -. "仅限 OAuth Auth 门面" .-> LLM
 
     RT -. "单向离线读取 SQLite 轨迹" .-> OFF
     OFF -. "单向交付 manifest.json + *.onnx" .-> JEPA
@@ -66,13 +67,13 @@ flowchart BT
 
 | 工程单元 | 准入职责（Must Own） | 严禁越界红线（Must Never Do · 代码评审与 CI 硬拦截） |
 | --- | --- | --- |
-| **`kernel-domain`**<br/>*(已完成)* | 11 角色与系统端点类型、旨意/票拟实体、9 态奏章状态机、通信白名单、吏部四阶 `CapabilityPolicy`、不可变 `DomainEvent` | 1. 严禁引入 `tokio`、文件/网络 IO 或任何异步依赖；<br/>2. 严禁绕过构造函数或通过 JSON 反序列化破坏实体不变式（强制 `deny_unknown_fields`）。 |
+| **`kernel-domain`**<br/>*(已完成)* | 11 角色与系统端点类型、旨意/票拟实体、9 态奏章状态机、通信白名单、吏部四阶 `CapabilityPolicy` 与技能考评域模型、不可变 `DomainEvent`，以及 `execution` 共享纯值对象（`ExecutionLane` / `ResourceDomain`、`ObservationLane`、`ModulationSpec`、`FastPathPolicy`、`CostWeightModulation`、`ExecutionCertainty`、`StructuralFingerprint`） | 1. 严禁引入 `tokio`、文件/网络 IO 或任何异步依赖；<br/>2. 严禁绕过构造函数或通过 JSON 反序列化破坏实体不变式（强制 `deny_unknown_fields`）。 |
 | **`kernel-jepa`**<br/>*(System 1)* | PRH-JEPA 编码与正交旋转 $R$ 变换、`L1(K步)+L2(h槽)` 信念聚合、$H$ 步展开 $M$ 分支 `Pred`、纯 Rust 硬编码 `IC` + ONNX 评论家 `TC` ($V_\omega, R_\psi$)、`Hybrid IDM`、`Mode 1` 直觉头、多分支最小 `Surprise` 计算 | 1. **严禁依赖 `kernel-llm` 或 `kernel-runtime`**，严禁直接读写 SQLite 或直接调用 OS 键鼠 API；<br/>2. **严禁将神经网络权重混入 `IC` 固有代价计算**（权限/通道红线必须纯 Rust 返回 $+\infty$）；<br/>3. **严禁输出或持久化脑内推演草稿 $\hat{z}_{t+k}$ 作为历史状态**；<br/>4. 严禁在内部拼接自然语言 Prompt。 |
 | **`kernel-llm`**<br/>*(System 2)* | 统一 `LlmProvider`、API Key 与 OAuth PKCE / Device Code 鉴权、`SecretStore`、Single-Flight 令牌刷新、Schema 结构化输出校验、多账号 `429` 冷却路由、按量/订阅双计费账本 | 1. **严禁依赖 `kernel-jepa` 或 `kernel-runtime`**；<br/>2. 严禁在内部直接执行任何 Tool/Skill、读写业务工作区或驱动状态机迁移；<br/>3. **严禁将 `TokenBundle` 任何凭证原文字段写入 `tracing` 日志、报错字符串或可序列化轨迹结构**。 |
 | **`kernel-runtime`**<br/>*(底座与控制器)* | SQLite WAL 存储与持久化队列、双端向量检索库（承载 L3 关键帧与 L4 任务归档）、Workspace 路径沙箱、Skills 加载、非对称资源租约调度器、`Terminal / Browser / Desktop Computer` 三通道权威控制器 | 1. **严禁依赖 `kernel-jepa` 或 `kernel-llm`（确保三通道控制器 100% 零模型）**；<br/>2. 桌面控制器**严禁接受无新鲜 `state_id` 的变更请求**、**严禁单批混用视觉与语义 `@eN` 目标**、**严禁暴露无界单边 `MouseDown/KeyDown`**；<br/>3. **严禁读取/备份用户原剪贴板**；<br/>4. `Live Preflight` **严禁偷偷移动、缩放、置顶或聚焦窗口**（前置不符只能零副作用拒绝）；<br/>5. 对 `execution.status = unknown` 的变更**严禁自动重放**。 |
-| **`kernel-harness`**<br/>*(编排总控)* | 外层朝廷宏循环（含批红非像素桌面结构指纹校验）、内层 6 阶段微循环、`ModulationSpec` 动态调制执行、`Scratchpad` 确定性符号黑板、`PolicyGate`、四维协同胶水逻辑、`StepLedger` 账本传递与 `HarnessHook` | 1. **严禁在步骤间向 LLM 上下文传递原始截图 Base64 或未截断长日志**（只传 `StepLedger` + `state_id / artifact_id`）；<br/>2. 严禁任何提案（无论来自 Mode 1、Mode 2 还是 LLM）绕过 `PolicyGate` 直达控制器；<br/>3. 严禁把精确离散字符串（ID/路径/`text_payload`）交给连续潜向量传递（必须走 `Scratchpad` 旁路）；<br/>4. **严禁采信任何模型自宣的“任务已完成”**（完工须核验真实后继 `state_id` 或系统探针证据）。 |
+| **`kernel-harness`**<br/>*(编排总控)* | 外层朝廷宏循环（含批红非像素桌面结构指纹校验）、内层 6 阶段微循环、`ModulationSpec` 动态调制执行、`Scratchpad` 确定性符号黑板、`PolicyGate`、四维协同胶水逻辑、`StepLedger` 账本传递与 `HarnessHook`；在 `contracts.rs` 定义跨层异步端口 Trait（`JepaPort` / `LlmPort` / `RuntimeControllerPort` / `CheckpointStorePort`）并由内部 `adapters/` 薄适配层桥接 Layer 1 具体类型；直接复用 `kernel-domain` 已有纯值对象；维护运行期全局 Stage J0 `ShadowOnly` 开关 | 1. **严禁在步骤间向 LLM 上下文传递原始截图 Base64 或未截断长日志**（只传 `StepLedger` + `state_id / artifact_id`）；<br/>2. 严禁任何提案（无论来自 Mode 1、Mode 2 还是 LLM）绕过 `PolicyGate` 直达控制器；<br/>3. 严禁把精确离散字符串（ID/路径/`text_payload`）交给连续潜向量传递（必须走 `Scratchpad` 旁路）；<br/>4. **严禁采信任何模型自宣的“任务已完成”**（完工须核验真实后继 `state_id` 或系统探针证据）。 |
 | **`kernel-agents`**<br/>*(内阁角色层)* | 太子、妃子、内阁首辅（`Configurator` 拆解路标句与 `ModulationSpec`）、六部角色配置 `RoleProfile`、早朝官（0-LLM 播报）、吏部定期技能培训与基准考核工作流 | 1. **严禁在任何角色内部私自手写裸 `while` 循环调 LLM/工具**（必须统一挂载到 `RoleExecutionHarness`）；<br/>2. 妃子与早朝官严禁挂载任何外部写工具（早朝官严禁发起任何 `kernel-llm` 调用）；<br/>3. 严禁六部角色之间越过内阁横向直接通信。 |
-| **`kernel-gateway`**<br/>*(服务入口)* | Axum HTTP / WS / SSE 路由、环境兼容配置加载、OAuth 设备码交互端点、批红审批端点、户部/吏部报表端点、优雅停机 | 1. 严禁在路由 Handler 内硬编码状态机流转规则或权限判断；<br/>2. 严禁越过 `CourtOrchestrationLoop` 直接操作底层控制器或写业务表。 |
+| **`kernel-gateway`**<br/>*(服务入口)* | Axum HTTP / WS / SSE 路由、环境兼容配置加载、OAuth 设备码交互端点（经 `kernel-llm` Auth 门面暴露）、批红审批端点、户部/吏部报表端点、优雅停机 | 1. 严禁在路由 Handler 内硬编码状态机流转规则或权限判断；<br/>2. 严禁越过 `CourtOrchestrationLoop` 发起业务推理、直接操作底层控制器或写业务表。 |
 | **`python/jepa_trainer`**<br/>*(离线训练链)* | 读取脱敏 SQLite 轨迹与流式开源集、训练 `LeJEPA` (`Good-View + SIGReg`)、拟合正交旋转 $R$、训练多分支 `Pred` / `TC` / `Hybrid IDM` / 局部精修头、蒸馏 `Mode 1` 直觉头、导出版本化 ONNX | 1. **严禁被线上 Rust 服务通过子进程、RPC 或 PyO3 在线调用**；<br/>2. 严禁修改线上运行中的 SQLite 业务状态表（仅只读打开轨迹快照库）；<br/>3. 严禁将评测隔离集（`ScreenSpot-Pro` / `OSWorld` / `WindowsAgentArena`）混入任何训练或旋转校准步骤。 |
 
 ---
@@ -83,12 +84,15 @@ flowchart BT
 
 ### 3.1 配合一：任务起手定路标与动态调制契约（`LLM → Harness → JEPA`）
 
-1. **内阁 `Configurator`（经 `kernel-llm` 结构化输出）产出 `SubTaskPlanContract`**：
-   - `observable_waypoints: Vec<String>`：2～4 句**屏幕/系统可观测的阶段终态描述句**（严禁用宽泛动词祈使句充当靶心）；
-   - `modulation: ModulationSpec`：包含 `allowed_lanes: LaneMask`（物理裁剪 `Terminal / Browser / Computer`）、`cost_weights: CostWeights`、`fast_path_policy: FastPathPolicy`（`Enabled { tau_u, tau_margin } | ShadowOnly | ForceSystem2`）；
+1. **内阁 `Configurator`（经 `kernel-llm` 结构化输出）产出 `SubTaskPlanContract`**（内嵌 `kernel_domain::ModulationSpec`，挂载至 `SubTask.modulation`）：
+   - `modulation: kernel_domain::ModulationSpec`，包含：
+     - `allowed_lanes: BTreeSet<ExecutionLane>`（物理裁剪 `TerminalUse / BrowserUse / ComputerUse`）；
+     - `cost_weights: CostWeightModulation`（软代价倍率 $\lambda_{\text{risk}}, \lambda_{\text{mem}}, \lambda_{\text{cost}}$）；
+     - `fast_path_policy: FastPathPolicy`（`AllowFastPath { tau_uncertainty, tau_margin } | GuidedOnly | ForceSystem2`；Stage J0 的 `ShadowOnly` 为 `kernel-harness` 运行期全局 Flag，不改动 `kernel-domain` 枚举）；
+     - `waypoint_notes: Vec<String>`：2～4 句**屏幕/系统可观测的阶段终态描述句**（严禁用宽泛动词祈使句充当靶心）；
    - `initial_scratchpad: BTreeMap<SlotKey, SlotValue>`：提取好的精确输入载荷 `text_payload`、目标匹配小字 `target_text`、文件路径等离散槽位。
 2. **`kernel-harness` 转交 `kernel-jepa` 初始化靶心链**：
-   - 调用 `JepaEngine::encode_text_waypoints(&observable_waypoints) -> Vec<GoalEmbedding>`，存入当前子任务游标；每当当前激活路标 $z_{w_k}$ 经真实后继状态验证达成，游标自动推进至 $z_{w_{k+1}}$。
+   - 通过 `JepaPort::encode_text_waypoints(&modulation.waypoint_notes) -> Vec<GoalEmbedding>`（由 `kernel-harness::adapters::jepa` 薄适配层桥接 `kernel_jepa::JepaEngine`），存入当前子任务游标；每当当前激活路标 $z_{w_k}$ 经真实后继状态验证达成，游标自动推进至 $z_{w_{k+1}}$。
 
 ### 3.2 配合二：单步决策快慢接力与配额反向联动契约（`JEPA ↔ Harness ↔ LLM`）
 
@@ -128,35 +132,35 @@ flowchart BT
 - **已交付基线**：7-Crate 无环骨架、`kernel-gateway` 环境兼容配置、`tracing`、`GET /` 与 `GET /health`、优雅停机（15/15 测试通过，Release 启动 `6.95ms`，内存 `4.27MB`）。
 
 ### Phase 1：`refactor/01-rust-domain-kernel`（已完成）
-- **已交付基线**：`kernel-domain` 全模块（11 角色与系统端点隔离、实体智能构造与反序列化防绕过、9 态奏章状态机、通信白名单矩阵、吏部四阶 `CapabilityPolicy`、不可变 `DomainEvent`；38/38 测试含 891 状态三元组 + 144 通信对全穷举通过）。
+- **已交付基线**：`kernel-domain` 7 个业务子模块（含 `execution.rs` 共享纯值对象 `ExecutionLane` / `ResourceDomain`、`ObservationLane`、`ModulationSpec`、`FastPathPolicy`、`CostWeightModulation`、`ExecutionCertainty`、`StructuralFingerprint` 与吏部技能考评域模型，以及 11 角色与系统端点隔离、实体智能构造与反序列化防绕过、9 态奏章状态机、通信白名单矩阵、吏部四阶 `CapabilityPolicy`、不可变 `DomainEvent`）；原 Phase 1 基线 38/38 零警告通过，架构对齐加固后 `kernel-domain` 共 29 项测试、全仓共 43 项测试。
 
 ### Phase 2：`refactor/02-agent-harness-loop`（下一启动阶段）
-- **核心目标**：在 `kernel-harness` 中先行定义四维协同抽象 Trait 与 DTO 契约，使用轻量 Stub/Mock 实现 `JepaPort`、`LlmPort`、`RuntimeControllerPort`，完整跑通双层循环、动态调制、符号黑板与安全门禁。
+- **核心目标**：在 `kernel-harness` 中先行定义跨层异步端口 Trait 与编排层 DTO（直接复用 `kernel-domain` 已有纯值对象），使用轻量 Stub/Mock 实现 `JepaPort`、`LlmPort`、`RuntimeControllerPort` 与 `CheckpointStorePort`，完整跑通双层循环、动态调制、符号黑板、重启恢复与安全门禁。
 - **模块交付物**：
-  1. `contracts.rs`：定义第 3 章全部跨层契约类型（`ModulationSpec`、`JepaHints`、`JepaDecisionOutcome`、`StepLedger`、`DesktopStructureFingerprint`）及端口 Trait；
+  1. `contracts.rs`：定义跨层异步端口 Trait（`JepaPort`、`LlmPort`、`RuntimeControllerPort`、`CheckpointStorePort`）、编排层 DTO（`JepaHints`、`JepaDecisionOutcome`、`StepLedger`、`SubTaskPlanContract`）与运行期全局 Stage J0 `ShadowOnly` 开关；**直接复用** `kernel_domain::{ModulationSpec, FastPathPolicy, CostWeightModulation, StructuralFingerprint, ExecutionLane, ExecutionCertainty}`，不重复定义；预留 `adapters/` 薄桥接层约定（遵守零异步 `kernel-domain` 红线、Layer 1 横向零耦合与 Rust 孤儿规则）；
   2. `scratchpad.rs`：强类型 `Scratchpad` 键值黑板、槽位填充布尔掩码导出、旁路载荷读取与脱敏快照；
   3. `policy_gate.rs`：整合 `kernel-domain` 通信/能力校验、`ModulationSpec.allowed_lanes` 通道掩码拦截、刑部静态高危规则、步数与成本预算硬熔断；
   4. `role_loop.rs`：6 阶段角色微循环（含 `FastCommit / GuidedSlowPath / Escalate` 分流、多分支 `Surprise` 熔断、脑补草稿销毁、`unknown` 禁重放拦截）；
-  5. `court_loop.rs` & `dag.rs` & `checkpoint.rs`：外层 9 态编排、`Drafted` 与高危动作批红挂起（含**非像素桌面结构指纹**采样与恢复 `target_changed` 作废判定）、SQLite WAL 检查点（原子保存 `L1 + L2 + Scratchpad`）、六部子任务 DAG 并发与 `CancellationToken` 传播、`HarnessHook` 三大切面。
+  5. `court_loop.rs` & `dag.rs` & `checkpoint.rs`：外层 9 态编排、`Drafted` 与高危动作批红挂起（含**非像素桌面结构指纹 `StructuralFingerprint`** 采样与恢复 `target_changed` 作废判定）、**方案 A** 检查点实现（`CheckpointStorePort` + 原子文件 Stub：临时文件 + `sync_all` + 原子 `rename` 持久化 `Decree + L1 + L2 + Scratchpad + StructuralFingerprint`，Phase 5 切换至 `kernel-runtime` SQLite WAL 复测 `TM-HAR-01`）、六部子任务 DAG 并发与 `CancellationToken` 传播、`HarnessHook` 三大切面。
 
 ### Phase 3：`refactor/03-llm-and-court-agents`
-- **核心目标**：落地 `kernel-llm` 真实适配器（含订阅制 OAuth）与前殿/内阁 `Configurator`/早朝官角色，打通“配合一（定路标）”与“配合二/三（慢路径接管）”。
+- **核心目标**：落地 `kernel-llm` 真实适配器（含订阅制 OAuth）与前殿/内阁 `Configurator`/早朝官角色，通过 `kernel-harness::adapters::llm` 薄适配层桥接 `LlmPort`，打通“配合一（定路标）”与“配合二/三（慢路径接管）”。
 - **模块交付物**：
   1. `kernel-llm`：OpenAI-Compatible / Anthropic / Ollama / Mock Provider；`ApiKey` + `OAuth 2.0 PKCE / RFC 8628 Device Code` 鉴权；`SecretStore` 与 `secrecy` 全链路脱敏；Single-Flight 并发 Token 刷新；Schema 强约束结构化解析（含 `<jepa_hints>` 注入模板渲染）；`PayAsYouGo` + `Subscription` 双计费账本与 `429` 冷却降级信号；
-  2. `kernel-agents`（首批角色）：`CrownPrinceAgent`（保留东宫提示词与 `<chat>/<decree>` 契约）、`ConsortAgent`（物理无工具隔离闲聊，兼容 `develop` 阶段 03 契约）、`CabinetAgent`（**`Configurator` 实现**：票拟起草 + 自审修订 + 产出 `SubTask` DAG、可观测画面路标句 `observable_waypoints` 与 `ModulationSpec`）、`HeraldAgent`（0-LLM 事件聚合播报）。
+  2. `kernel-agents`（首批角色）：`CrownPrinceAgent`（保留东宫提示词与 `<chat>/<decree>` 契约）、`ConsortAgent`（物理无工具隔离闲聊，兼容 `develop` 阶段 03 契约）、`CabinetAgent`（**`Configurator` 实现**：票拟起草 + 自审修订 + 产出无环 `SubTask` DAG、挂载含 `waypoint_notes` 的 `ModulationSpec` 与初始黑板载荷）、`HeraldAgent`（0-LLM 事件聚合播报）。
 
 ### Phase 4：`refactor/04-jepa-core-and-shadow`
-- **核心目标**：落地 `kernel-jepa` 全部在线推理结构、四级记忆 `L1/L2` 状态聚合、纯 Rust 硬编码 `IC` 与 Shadow Mode 轨迹采集。
+- **核心目标**：落地 `kernel-jepa` 全部在线推理结构、四级记忆 `L1/L2` 状态聚合、纯 Rust 硬编码 `IC` 与 Shadow Mode 轨迹采集，通过 `kernel-harness::adapters::jepa` 薄适配层桥接 `JepaPort`（在接入 Phase 5 SQLite 前支持轻量本地轨迹导出 Stub，Phase 5 切换入 SQLite `jepa_trajectories`）。
 - **模块交付物**：
   1. `rotation.rs` & `encoder.rs`：正交旋转变换 $(x - \mu_a)R + \mu_b$（支持方阵与长方形列正交子空间嵌入）、宏观+`Patch-Grid` 双流张量封装、跨模态余弦热力图 $M_t(h, w)$、冷启动基线编码器与 `ort` ONNX 会话热加载器（含 SHA256 清单核验）；
   2. `memory_state.rs`：入库颗粒度过滤器（仅允许宏观 $o_t^{\text{cls}}$ 入历史、`Patch-Grid` 当步即弃）、L1 定长 $K$ 步滑窗、L2 滚动先验槽 $h_t$ 更新器、L3 写入门控判定器（位移阈值 $\tau_{\text{shift}}$ / 高 `Surprise`）与防伪回环版本比对；
   3. `predictor.rs` & `cost.rs`：$H$ 步滚动展开器、$M=4$ 分支后继输出与 $\min_m$ 惊奇度检测器；**纯 Rust 硬编码 `IC` 函数** + ONNX `TC`（步数距离头 $V_\omega$ / 指令达成头 $C_\omega$ + 风险头 $R_\psi$）+ L3 记忆排斥势能 $E_{\text{mem}}$ 汇总器；
-  4. `idm.rs` & `gate.rs` & `shadow.rs`：`Mode 1` 直觉策略头先验提名、`Hybrid IDM` 多头解码输出、受 `ModulationSpec` 调制的三路门控、以及零侵入主链路的 Shadow Mode 伴飞记录器。
+  4. `idm.rs` & `gate.rs` & `shadow.rs`：`Mode 1` 直觉策略头先验提名、`Hybrid IDM` 多头解码输出、受 `ModulationSpec` 调制的三路门控、以及受全局 Stage J0 `ShadowOnly` 开关控制、零侵入主链路的 Shadow Mode 伴飞记录器。
 
 ### Phase 5：`refactor/05-runtime-controllers-and-departments`
-- **核心目标**：落地 `kernel-runtime` 存储/沙箱/双端向量库与 **NOCA 级三通道零模型权威控制器**，并补齐六部与吏部定期培训考核闭环。
+- **核心目标**：落地 `kernel-runtime` SQLite WAL 统一存储/沙箱/双端向量库与 **NOCA 级三通道零模型权威控制器**，通过 `kernel-harness::adapters::runtime` 接入 `RuntimeControllerPort` 与 `SqliteCheckpointStore`（实现 `CheckpointStorePort` 并以真实 SQLite WAL 复测 `TM-HAR-01`），同时补齐六部与吏部定期培训考核闭环。
 - **模块交付物**：
-  1. `storage/` & `queue.rs` & `memory/`：SQLite WAL 持久化任务队列、Checkpoints、脱敏 `jepa_trajectories` 表；嵌入式向量库（`usearch / sqlite-vec`）支撑 LLM 语义检索与 `kernel-jepa` 亚毫秒 L3 避坑/路标查询（带时间衰减权重）及 L4 结项合并；
+  1. `storage/` & `queue.rs` & `memory/`：SQLite WAL 统一持久化（`decrees / tasks / loop_checkpoints / billing_ledger / jepa_trajectories`），接入 `SqliteCheckpointStore` 替换 Phase 2 原子文件 Stub 并接管 Phase 4 轨迹落盘；嵌入式向量库（`usearch / sqlite-vec`）支撑 LLM 语义检索与 `kernel-jepa` 亚毫秒 L3 避坑/路标查询（带时间衰减权重）及 L4 结项合并；
   2. `scheduler.rs`（非对称资源租约锁）：强制执行 `terminal_use({terminal, workspace})`、`browser_use({desktop})`、`computer_use({desktop, terminal, workspace} + PhysicalInputSession)` 互斥抢占与排队 epoch 复核；
   3. `controllers/`（三通道零模型权威控制器）：
      - `terminal_controller`：`SandboxPath::canonicalize` 防逃逸工作区、命令白名单、环境变量净化与超时强杀；
@@ -173,13 +177,13 @@ flowchart BT
 
 ### Phase 7：`refactor/07-gateway-e2e-and-cutover`
 - **核心目标**：收口 `kernel-gateway` 全量 HTTP/WS/SSE 接口、完成全链路压测与安全回归，归档退役旧 Python 原型。
-- **模块交付物**：`/api/v1/messages/ingress`、`/api/v1/decrees/*`、`/api/v1/decrees/{id}/approval`（带桌面结构指纹校验）、`/api/v1/auth/oauth/device`、`/api/v1/reports/{revenue,personnel}`、SSE/WS 实时流；端到端政务+桌面验收剧本；旧 `app/` 归档清理与根 `README.md` 更新。
+- **模块交付物**：`/api/v1/messages/ingress`、`/api/v1/decrees/*`、`/api/v1/decrees/{id}/approval`（带 `StructuralFingerprint` 校验）、`/api/v1/auth/oauth/device`（经 `kernel-llm` Auth 门面暴露，不绕过编排循环发起业务推理）、`/api/v1/reports/{revenue,personnel}`、SSE/WS 实时流；端到端政务+桌面验收剧本；旧 `app/` 归档清理与根 `README.md` 更新。
 
 ---
 
-## 5. 全量分层测试矩阵（Test Matrix & Verification Gates）
+## 5. 全量分层测试矩阵（Test Matrix & Verification Gates · 共 30 项）
 
-所有测试按 **7 大测试族（`TM-ARCH` / `TM-COLLAB` / `TM-HAR` / `TM-LLM` / `TM-JEPA` / `TM-CUA` / `TM-GOV`）** 编号管理，作为各阶段合入主干的硬性准出门禁：
+所有测试按 **7 大测试族（`TM-ARCH` 3 + `TM-COLLAB` 7 + `TM-HAR` 4 + `TM-LLM` 2 + `TM-JEPA` 5 + `TM-CUA` 8 + `TM-GOV` 1 = 30 项）** 编号管理，作为各阶段合入主干的硬性准出门禁：
 
 ### 5.1 架构边界与编译期零耦合测试矩阵（`TM-ARCH` · 全阶段常驻）
 
@@ -193,8 +197,8 @@ flowchart BT
 
 | 用例编号 | 对应协同环节 | 前置与注入场景 | 预期结果与状态/日志断言 | 归属阶段 |
 | --- | --- | --- | --- | :---: |
-| `TM-COLLAB-01` | **配合 1**：起手定路标与调制下发 | 输入宽泛旨意 `"在配置目录创建并保存新规则"`，`MockLlm` 返回 3 个可观测路标句、`ModulationSpec(仅允许 terminal_use)` 与 `Scratchpad` 载荷 | `Harness` 调用 `JEPA` 生成 3 个靶心向量 $[z_{w_1}, z_{w_2}, z_{\text{goal}}]$；第 1 步达成 $z_{w_1}$ 后靶心游标自动切至 $z_{w_2}$；若尝试发起 `computer_use` 动作被 `PolicyGate` 按通道掩码当场拦截 | Phase 2/3/4 |
-| `TM-COLLAB-02` | **配合 2A**：`Fast Commit` 零 Token 截胡 | 注入低能量 $E=0.21$、次优间隔 $\Delta E > \tau_{\text{margin}}$、不确定度 $U < \tau_u$ 的白名单动作 | 动作直接送入 `PolicyGate` 执行；**断言 `LlmProvider::call_count() == 0`**、户部账本记录 `fast_commit_hits + 1, tokens = 0`，单步耗时 `< 10ms` | Phase 2/4 |
+| `TM-COLLAB-01` | **配合 1**：起手定路标与调制下发 | 输入宽泛旨意 `"在配置目录创建并保存新规则"`，`MockLlm` 返回含 3 条 `waypoint_notes` 且 `allowed_lanes = {TerminalUse}` 的 `ModulationSpec` 与 `Scratchpad` 载荷 | `Harness` 调用 `JepaPort::encode_text_waypoints` 生成 3 个靶心向量 $[z_{w_1}, z_{w_2}, z_{\text{goal}}]$；第 1 步达成 $z_{w_1}$ 后靶心游标自动切至 $z_{w_2}$；若尝试发起 `ComputerUse` 动作被 `PolicyGate` 按通道掩码当场拦截 | Phase 2/3/4 |
+| `TM-COLLAB-02` | **配合 2A**：`Fast Commit` 零 Token 截胡 | 注入低能量 $E=0.21$、次优间隔 $\Delta E > \tau_{\text{margin}}$、不确定度 $U < \tau_u$ 的白名单动作 | 动作直接送入 `PolicyGate` 执行；**断言 `LlmPort`（`MockLlm` / `LlmProvider` 适配器）`call_count() == 0`**、户部账本记录 `fast_commit_hits + 1, tokens = 0`，单步耗时 `< 10ms` | Phase 2/4 |
 | `TM-COLLAB-03` | **配合 2B**：`Guided Slow Path` 排雷小抄注入 | 注入前两名候选分差 `< τ_margin`，且动作 D 在 L3 刚踩过坑、动作 E 风险头 $R_\psi = 0.88$ | `Harness` 唤醒 `LLM`，捕获到的 `LlmRequest` 中必须完整包含 `<jepa_hints>`（Top-3 推荐 + D 踩坑黑名单 + E 高危警告）；`Scratchpad` 中的长文本载荷一字不差直传执行器 | Phase 2/3/4 |
 | `TM-COLLAB-04` | **配合 2 反向**：`429` 订阅限流配额联动 | 模拟主订阅账号返回 `HTTP 429 Retry-After: 60` | `kernel-llm` 切入冷却并切换备援；`Harness` 在安全上限内适度放宽只读动作快路径阈值，但**注入高危删除动作或 `IC = +∞` 越权动作时仍 100% 拒绝走快路径** | Phase 3/4 |
 | `TM-COLLAB-05` | **配合 3**：多分支合法结果放行 vs 异常熔断 | 场景 A：真实 $o_{t+1}$ 命中 $M=4$ 个预测分支中的第 3 分支（如正常验证码页）；<br/>场景 B：真实 $o_{t+1}$ 偏离全部 4 个分支（突发崩溃弹窗） | 场景 A：$\min_m \delta_t \le \tau_{\text{surprise}}$，**零误报警**继续快路径；<br/>场景 B：$\min_m \delta_t > \tau_{\text{surprise}}$，**立即截断后续待发键鼠队列**，将该动作写入 L3 排斥表，并附带近期 `StepLedger` + 异常 `state_id` 唤醒 `LLM` 重规划 | Phase 2/4/5 |
@@ -205,7 +209,7 @@ flowchart BT
 
 | 用例编号 | 测试维度 | 操作步骤与故障注入 | 预期结果断言 | 归属阶段 |
 | --- | --- | --- | --- | :---: |
-| `TM-HAR-01` | 批红挂起进程重启恢复 | 内阁票拟到达 `Drafted` 挂起落盘 $\to$ 强杀进程重启 $\to$ 发送皇帝批红通过事件 | 内存工作线程挂起期零占用；重启后从 SQLite WAL 完整还原 `Decree + L1/L2 记忆 + Scratchpad` 并推进至 `Approved -> Executing` | Phase 2 |
+| `TM-HAR-01` | 批红挂起进程重启恢复 | 内阁票拟到达 `Drafted` 挂起落盘 $\to$ 强杀进程重启 $\to$ 发送皇帝批红通过事件 | 内存工作线程挂起期零占用；重启后完整还原 `Decree + L1/L2 记忆 + Scratchpad + StructuralFingerprint` 并推进至 `Approved -> Executing`（Phase 2 以 `CheckpointStorePort` 原子文件 Stub 验重启与指纹契约；Phase 5 切入 `kernel-runtime` SQLite WAL 复测事务原子强杀恢复） | Phase 2/5 |
 | `TM-HAR-02` | 上下文防爆（账本传递） | 连续执行 8 步含高清截图（每张 4MB）与万行命令输出的子任务 | 检查发往 `kernel-llm` 的历史消息体：**零原始 Base64 图片驻留**，仅含紧凑 `StepLedger` 与 `artifact_id` 引用 | Phase 2/3 |
 | `TM-HAR-03` | DAG 并发与取消广播 | 内阁分派 3 个并行六部子任务，其中支路 1 硬熔断或皇帝下旨 `Cancelled` | 兄弟支路在 `< 50ms` 内收到 `CancellationToken` 终止执行，队列无僵尸租约残留 | Phase 2/5 |
 | `TM-HAR-04` | 完工防自宣（独立验收） | Mock `LLM` 或 `JEPA` 返回“任务已全部成功”，但目标文件不存在 / 无真实后继 `state_id` 证据 | `Harness` / 刑部验收器拒绝迁移至 `Completed`，退回补充真实观测证据 | Phase 2/5 |

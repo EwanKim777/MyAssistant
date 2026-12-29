@@ -3,10 +3,10 @@
 > **系统定位**：基于 **Rust 高可靠异步内核**、**明代内阁制分权治理架构（票拟—批红—六部直辖）**、**双速认知决策中枢（System 1 `PRH-JEPA` 潜空间快决策 + System 2 `LLM` 慢推理）** 与 **三通道零模型权威执行底座（Terminal / Browser / Desktop Computer Use）** 的本地多智能体通用操作系统（Agent OS）。  
 > **理论与工程基线**：
 > - 领域与内核基线：`Cargo.toml` 7-Crate 工作区（Phase 0 与 Phase 1 `kernel-domain` 已完成并通过全空间穷举验证）；
-> - 自主智能与世界模型总纲：Yann LeCun 六大核心模块体系（[LeCun世界模型体系完整解析.md](file:///home/jyh/MyAssistant/.agent/plans/LeCun世界模型体系完整解析.md)）；
-> - 潜空间与跨模态对齐理论：Balestriero & LeCun (2026)《*Proving and Improving the Platonic Representation Hypothesis with JEPAs*》（[2610.39302v1.pdf](file:///home/jyh/MyAssistant/2610.39302v1.pdf)）；
-> - 桌面具身控制安全契约：NVIDIA Open Computer Agent（[NOCA-Computer-Use实现说明.md](file:///home/jyh/MyAssistant/.agent/plans/NOCA-Computer-Use实现说明.md)）；
-> - 演进路线与进度追踪：[Rust内核与JEPA决策循环重构计划.md](file:///home/jyh/MyAssistant/.agent/plans/Rust内核与JEPA决策循环重构计划.md)、[重构进度追踪.md](file:///home/jyh/MyAssistant/.agent/plans/重构进度追踪.md)。
+> - 自主智能与世界模型总纲：Yann LeCun 六大核心模块体系（[LeCun世界模型体系完整解析.md](./LeCun世界模型体系完整解析.md)）；
+> - 潜空间与跨模态对齐理论：Balestriero & LeCun (2026)《*Proving and Improving the Platonic Representation Hypothesis with JEPAs*》（[2610.39302v1.pdf](../../2610.39302v1.pdf)）；
+> - 桌面具身控制安全契约：NVIDIA Open Computer Agent（[NOCA-Computer-Use实现说明.md](./NOCA-Computer-Use实现说明.md)）；
+> - 演进路线与进度追踪：[Rust内核与JEPA决策循环重构计划.md](./Rust内核与JEPA决策循环重构计划.md)、[重构进度追踪.md](./重构进度追踪.md)。
 
 ---
 
@@ -106,13 +106,13 @@ flowchart TB
 
 | Crate 名称 | 层次定位 | 核心职责摘要 | 当前进度 |
 | --- | --- | --- | :---: |
-| **`kernel-domain`** | 纯领域内核 | 零 IO、零异步；定义 11 个具体角色、系统端点、旨意/票拟实体、9 态奏章状态机、通信白名单矩阵、Fail-Closed 能力治理与不可变审计事件 | **已完成** (Phase 1) |
+| **`kernel-domain`** | 纯领域内核 | 零 IO、零异步；定义 11 个具体角色、系统端点、旨意/票拟实体、9 态奏章状态机、通信白名单矩阵、Fail-Closed 能力治理与吏部考评域模型、不可变审计事件，以及跨层零 IO 执行契约值对象（`ExecutionLane` / `ResourceDomain`、`ObservationLane`、`ModulationSpec`、`ExecutionCertainty`、`StructuralFingerprint`） | **已完成** (Phase 1) |
 | **`kernel-jepa`** | System 1 快中枢 | 基于 `ort` 的 PRH-JEPA 旋转对齐、短窗口信念状态 $s_t$、多分支潜变量 `Pred`、物理隔离 `IC` 与可训练远期评论家 `TC`、情景记忆排斥势能、桌面 `Hybrid IDM`、`Mode 1` 直觉策略头与多分支 `Surprise` 检测 | 骨架就绪 (Phase 4/6) |
 | **`kernel-llm`** | System 2 慢中枢 | OpenAI-Compatible / Anthropic / Ollama 统一适配；支持 API Key 与 OAuth PKCE / Device Code 订阅鉴权、Single-Flight 刷新、`SecretStore`、结构化输出与双计费账本 | 骨架就绪 (Phase 3) |
 | **`kernel-runtime`** | 运行时与控制器 | SQLite WAL 存储与持久化任务队列、服务 LLM 与 JEPA 双端的分层向量情景记忆、Skills 加载器、非对称资源调度器及三通道零模型权威控制器 | 骨架就绪 (Phase 5) |
-| **`kernel-harness`** | 双层编排与调制 | 外层朝廷宏循环（含批红结构指纹挂起恢复）、`Configurator` 子任务动态调制（`ModulationSpec`）、内层 6 阶段微循环、`Scratchpad` 确定性符号黑板、`PolicyGate` 与 `HarnessHook` 切面 | 骨架就绪 (Phase 2) |
+| **`kernel-harness`** | 双层编排与调制 | 外层朝廷宏循环（含批红结构指纹挂起恢复）、`Configurator` 子任务动态调制（`ModulationSpec`）、内层 6 阶段微循环、`Scratchpad` 确定性符号黑板、`PolicyGate` 与 `HarnessHook` 切面；定义跨层异步端口 Trait（`JepaPort` / `LlmPort` / `RuntimeControllerPort` / `CheckpointStorePort`）与 Layer 1 薄 Adapter，维护运行期全局 Stage J0 `ShadowOnly` 开关 | 骨架就绪 (Phase 2) |
 | **`kernel-agents`** | 内阁制角色插件 | 基于 `RoleProfile` 参数化挂载太子、妃子、内阁首辅、工/兵/礼/户/刑/吏六部与早朝官，包含吏部技能培训考核流程 | 骨架就绪 (Phase 3/5) |
-| **`kernel-gateway`** | 服务入口网关 | 可执行入口、环境兼容配置加载、`tracing` 日志、HTTP REST / WebSocket / SSE 流式推送与优雅停机 | 基础就绪 (Phase 0/7) |
+| **`kernel-gateway`** | 服务入口网关 | 可执行入口、环境兼容配置加载、`tracing` 日志、HTTP REST / WebSocket / SSE 流式推送与优雅停机；通过薄 Auth 门面（直连 `kernel-llm` Auth 子模块）暴露 OAuth 设备码登录流，不绕过朝廷编排循环发起业务推理 | 基础就绪 (Phase 0/7) |
 
 ---
 
@@ -219,10 +219,10 @@ stateDiagram-v2
 
 对齐 LeCun 世界模型中的 **Configurator（配置器）** 模块，内阁首辅拆解 `SubTask` 下发六部时，不再只传递一段静态文字提示词，而是为每个子任务附带强类型的 **`ModulationSpec` 动态调制包**，使同一部门在不同风险与颗粒度任务下呈现不同行为特性：
 
-1. **执行通道裁剪掩码（`allowed_lanes`）**：按子任务性质物理锁死无关通道（例如纯 Rust 编译调试子任务仅开启 `terminal_use`，直接从 Harness 层封死 `computer_use` 与 `browser_use`）；
-2. **代价权重动态调制（`cost_weights`）**：只读检索/探索类子任务下调风险权重、允许快速试探；涉及状态变更或外部副作用的子任务大幅拉高 $\lambda_{\text{risk}}$ 与 $\lambda_{\text{mem}}$；
-3. **快慢门控策略（`fast_path_policy`）**：动态收放不确定度阈值 $(\tau_u, \tau_{\text{margin}})$，对不可逆写操作或开放式创作可显式指定 `ForceSystem2`；
-4. **跨模态阶段路标（`waypoints`）**：将礼部归档的文字 SOP 步骤预先编码为统一潜空间中的有序子目标向量链 $[z_{w_1}, z_{w_2}, \dots, z_{\text{goal}}]$，指引底层短视界规划。
+1. **执行通道裁剪掩码（`allowed_lanes: BTreeSet<ExecutionLane>`）**：按子任务性质物理锁死无关通道（例如纯 Rust 编译调试子任务仅开启 `ExecutionLane::TerminalUse`，直接从 Harness 层封死 `ComputerUse` 与 `BrowserUse`）；
+2. **代价权重动态调制（`cost_weights: CostWeightModulation`）**：只读检索/探索类子任务下调风险权重、允许快速试探；涉及状态变更或外部副作用的子任务大幅拉高 $\lambda_{\text{risk}}$ 与 $\lambda_{\text{mem}}$；
+3. **快慢门控策略（`fast_path_policy: FastPathPolicy`）**：对齐 `kernel_domain::FastPathPolicy` 三态枚举（`AllowFastPath { tau_uncertainty, tau_margin } | GuidedOnly | ForceSystem2`），动态收放不确定度与能量间隔阈值，对不可逆写操作或开放式创作可显式指定 `ForceSystem2`（`ShadowOnly` 作为运行期全局 Stage J0 Flag 由 `kernel-harness` 控制，而非子任务级变体）；
+4. **跨模态阶段路标（`waypoint_notes: Vec<String>`）**：将礼部归档的文字 SOP 步骤或内阁拆解的可观测阶段终态句随 `ModulationSpec` 下发，运行期经 `kernel-jepa` 编码为统一潜空间中的有序子目标向量链 $[z_{w_1}, z_{w_2}, \dots, z_{\text{goal}}]$，指引底层短视界规划。
 
 ### 3.3 结构化账本、确定性符号黑板（`Scratchpad`）与切面 Hook
 
@@ -507,16 +507,16 @@ flowchart TD
 
 ### 7.3 八阶段实施路线图与核心验收 SLO
 
-> 各模块准入/禁入开发边界、四维协同跨层 DTO 契约及 28 项分层测试矩阵（`TM-ARCH` / `TM-COLLAB` / `TM-HAR` / `TM-LLM` / `TM-JEPA` / `TM-CUA` / `TM-GOV`）详见实施主计划：[Rust内核与JEPA决策循环重构计划.md](file:///home/jyh/MyAssistant/.agent/plans/Rust%E5%86%85%E6%A0%B8%E4%B8%8EJEPA%E5%86%B3%E7%AD%96%E5%BE%AA%E7%8E%AF%E9%87%8D%E6%9E%84%E8%AE%A1%E5%88%92.md)，实时门禁状态见 [重构进度追踪.md](file:///home/jyh/MyAssistant/.agent/plans/%E9%87%8D%E6%9E%84%E8%BF%9B%E5%BA%A6%E8%B7%9F%E8%B8%AA.md)。
+> 各模块准入/禁入开发边界、四维协同跨层 DTO 契约及 30 项分层测试矩阵（`TM-ARCH` / `TM-COLLAB` / `TM-HAR` / `TM-LLM` / `TM-JEPA` / `TM-CUA` / `TM-GOV`）详见实施主计划：[Rust内核与JEPA决策循环重构计划.md](./Rust内核与JEPA决策循环重构计划.md)，实时门禁状态见 [重构进度追踪.md](./重构进度追踪.md)。
 
 | 阶段 | 核心交付目标 | 当前状态 |
 | --- | --- | :---: |
 | **Phase 0** | 7-Crate Rust Workspace 骨架、`kernel-gateway` 配置加载、`tracing` 与健康探针 | **已完成** (`6.95ms` 启动 / `4.27MB` 内存) |
-| **Phase 1** | `kernel-domain` 全量实体、9 态状态机、通信矩阵、吏部治理流与全空间数学穷举测试（38/38 全绿） | **已完成** |
-| **Phase 2** | `kernel-harness` 四维协同契约、双层循环、`ModulationSpec` 动态调制、`Scratchpad` 符号黑板、`PolicyGate`、结构指纹恢复与子任务 DAG | 计划已就绪 |
+| **Phase 1** | `kernel-domain` 7 个业务子模块（含 `execution.rs` 领域执行契约与吏部考评域模型）、9 态状态机、通信矩阵与全空间数学穷举测试（原基线 38/38 全绿；架构对齐加固后 `kernel-domain` 29 项测试、全仓共 43 项测试） | **已完成** |
+| **Phase 2** | `kernel-harness` 复用 `kernel-domain` 已有 `ModulationSpec` / `StructuralFingerprint`，定义跨层异步端口 Trait（含 `CheckpointStorePort`）与薄 Adapter 骨架，落地双层循环、`Scratchpad`、`PolicyGate`、子任务 DAG 与原子文件 Stub 检查点重启验证（Phase 5 切换 SQLite WAL 复测 `TM-HAR-01`） | 计划已就绪 |
 | **Phase 3** | `kernel-llm`（API Key + OAuth 订阅双模鉴权、双计费账本）与太子/妃子/内阁 Configurator/早朝官角色闭环 | 计划已就绪 |
 | **Phase 4** | `kernel-jepa`（PRH-JEPA 旋转接口、L1/L2 状态记忆联动、多分支 `Pred` 与多分支 `Surprise`、硬编码 `IC` + `TC`、`Hybrid IDM` 与 Shadow Mode） | 计划已就绪 |
-| **Phase 5** | `kernel-runtime`（SQLite 队列、L3/L4 双端向量库、沙箱、非对称资源锁、三通道零模型权威控制器）+ 六部与吏部培训考核闭环 | 计划已就绪 |
+| **Phase 5** | `kernel-runtime`（SQLite WAL 统一存储并接入 `SqliteCheckpointStore` 复测 `TM-HAR-01`、持久化队列、L3/L4 双端向量库、沙箱、非对称资源锁、三通道零模型权威控制器）+ 六部与吏部培训考核闭环 | 计划已就绪 |
 | **Phase 6** | `python/jepa_trainer/`（`Good-View + SIGReg` + 旋转 $R$ + 多分支 `Pred` + `TC` + `IDM` + `Mode 1` 蒸馏导出与灰度） | 计划已就绪 |
 | **Phase 7** | `kernel-gateway` 全量流式 API、桌面与政务 E2E 回归压测、旧 Python 原型归档退役 | 计划已就绪 |
 
